@@ -181,6 +181,8 @@ export default {
     tags: 'Tags',
     sync: 'Tools',
     update: 'Update',
+    updateViaBaseline:
+      'Update: adopt the newest version across all locations (the central copy participates too)',
     enable: 'Enable',
     disable: 'Disable',
     delete: 'Move to Trash',
@@ -666,6 +668,10 @@ export default {
     skillExistsInHubNamed:
       'The central storage folder is managed by Skills Hub and cannot be used for manual placement. Move "{{name}}" elsewhere, then add it again from Local Directory.',
     targetExists: 'Target folder already exists. Please remove it and try again.',
+    syncConflict:
+      '{{name}} was edited differently in {{candidates}}, so the newest version cannot be picked automatically. Run skills-hub-cli adopt {{name}} --from <location> to choose one.',
+    syncTooManyFiles:
+      '{{name}} has {{count}} files, above the automatic sync limit, so it was skipped to avoid overwriting by mistake.',
     targetExistsDetail:
       'Target folder already exists: {{path}}. For safety it was not overwritten.',
     toolNotInstalled: 'The selected tool is not installed. Please refresh and retry.',
@@ -713,6 +719,13 @@ export default {
     selectedSkillsInstalled: 'Selected skills installed.',
     skillRemoved: 'Skill removed.',
     syncCompleted: 'Sync completed.',
+    syncAdoptedFrom: 'Synced {{name}} to the latest version (from {{from}}), {{count}} locations updated.',
+    syncAlreadyLatest: '{{name}} is already up to date; nothing to overwrite.',
+    syncInitialized: 'Baseline for {{name}} initialized from {{from}}.',
+    syncRollbackBlocked: '{{from}} rolled {{name}} back to a historical version; nothing was propagated.',
+    syncAllDone: 'Synced {{adopted}} skills, {{unchanged}} unchanged.',
+    syncAllWithConflicts: 'Synced {{adopted}} skills; {{conflicts}} have conflicts needing a manual pick; {{unchanged}} unchanged.',
+    syncAllNothing: 'All {{count}} skills already share one version; nothing to sync.',
     syncDisabled: 'Sync disabled.',
     syncEnabled: 'Sync enabled.',
     updated: '{{name}} updated.',

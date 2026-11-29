@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpDown, Check, CheckSquare, ChevronDown, LayoutGrid, Layers, List, RefreshCw, Search, Tags } from 'lucide-react'
+import { ArrowUpDown, Check, CheckSquare, ChevronDown, LayoutGrid, Layers, List, Merge, RefreshCw, Search, Tags } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import type { TagWithCountDto, ToolOptionWithCount } from './types'
 
@@ -18,6 +18,9 @@ type FilterBarProps = {
   bulkSelectedCount: number
   viewMode: 'list' | 'cards'
   onRefresh?: () => void
+  /** 全库跑一次「以最新为准」的对等同步；缺省时不显示按钮 */
+  onSyncAll?: () => void
+  syncAllBusy?: boolean
   onSortChange: (value: 'updated' | 'name') => void
   onSearchChange: (value: string) => void
   onScopeFilterChange: (value: 'all' | 'global' | 'project') => void
@@ -46,6 +49,8 @@ const FilterBar = ({
   bulkSelectedCount,
   viewMode,
   onRefresh,
+  onSyncAll,
+  syncAllBusy,
   onSortChange,
   onSearchChange,
   onScopeFilterChange,
@@ -98,6 +103,18 @@ const FilterBar = ({
             aria-label="刷新"
           >
             <RefreshCw size={13} />
+          </button>
+        ) : null}
+        {onSyncAll ? (
+          <button
+            type="button"
+            className={`filter-refresh-btn filter-sync-all-btn${syncAllBusy ? ' is-busy' : ''}`}
+            onClick={() => onSyncAll()}
+            disabled={syncAllBusy}
+            title="以最新版本为准，把所有技能在各软件间拉齐（母库也参与比较）"
+            aria-label="同步全部"
+          >
+            <Merge size={13} />
           </button>
         ) : null}
       </div>

@@ -181,6 +181,7 @@ export default {
     tags: '标签',
     sync: '工具',
     update: '更新',
+    updateViaBaseline: '更新：以最新版本为准拉齐所有位置（母库也参与比较）',
     enable: '启用',
     disable: '停用',
     delete: '移到垃圾篓',
@@ -647,6 +648,10 @@ export default {
     skillExistsInHubNamed:
       '中心存储目录由 Skills Hub 自动管理，不能直接放入新的 Skill；请先将「{{name}}」移到其他目录，再通过“本地目录”重新添加。',
     targetExists: '目标目录已存在，请先清理后重试。',
+    syncConflict:
+      '{{name}} 有 {{candidates}} 各改各的，无法自动判断哪个最新。请在命令行用 skills-hub-cli adopt {{name}} --from <位置> 指定。',
+    syncTooManyFiles:
+      '{{name}} 有 {{count}} 个文件，超过自动同步上限，已跳过以免误覆盖。',
     targetExistsDetail:
       '目标目录已存在同名 Skill：{{path}}。为安全起见未覆盖。\n你可以：先手动清理该目录后重试。',
     toolNotInstalled: '未检测到该工具已安装，请刷新后重试。',
@@ -690,6 +695,13 @@ export default {
     selectedSkillsInstalled: '选中技能安装完成。',
     skillRemoved: '已删除该技能。',
     syncCompleted: '同步完成。',
+    syncAdoptedFrom: '{{name}} 已按最新版本（{{from}}）同步 {{count}} 处。',
+    syncAlreadyLatest: '{{name}} 已是最新，无需覆盖其它位置。',
+    syncInitialized: '{{name}} 已建立基线（取自 {{from}}）。',
+    syncRollbackBlocked: '{{name}} 的 {{from}} 回到了历史版本，已判为回滚，没有扩散。',
+    syncAllDone: '已同步 {{adopted}} 个技能，{{unchanged}} 个无变化。',
+    syncAllWithConflicts: '已同步 {{adopted}} 个技能；{{conflicts}} 个有冲突需手动指定；{{unchanged}} 个无变化。',
+    syncAllNothing: '全部 {{count}} 个技能都已是同一版本，无需同步。',
     syncDisabled: '已取消同步。',
     syncEnabled: '已同步到工具。',
     updated: '{{name}} 已更新。',

@@ -1,0 +1,73 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import type { TFunction } from 'i18next'
+import { describe, expect, it } from 'vitest'
+import FilterBar from './FilterBar'
+
+const t = ((key: string) => key) as TFunction
+
+const baseProps = {
+  sortBy: 'updated' as const,
+  searchQuery: '',
+  scopeFilter: 'all' as const,
+  toolFilter: 'all',
+  toolOptions: [],
+  tags: [],
+  selectedTagIds: [],
+  includeUntagged: true,
+  untaggedCount: 0,
+  totalCount: 50,
+  bulkMode: false,
+  bulkSelectedCount: 0,
+  viewMode: 'list' as const,
+  onSortChange: () => {},
+  onSearchChange: () => {},
+  onScopeFilterChange: () => {},
+  onToolFilterChange: () => {},
+  onToggleTag: () => {},
+  onToggleUntagged: () => {},
+  onClearTags: () => {},
+  onManageTags: () => {},
+  onToggleBulkMode: () => {},
+  onViewModeChange: () => {},
+  t,
+}
+
+describe('FilterBar — 同步全部按钮', () => {
+  it('给了 onSyncAll 才渲染，且用 Merge 图标与刷新按钮区分', () => {
+    const html = renderToStaticMarkup(
+      <FilterBar {...baseProps} onRefresh={() => {}} onSyncAll={() => {}} />,
+    )
+
+    expect(html).toContain('filter-sync-all-btn')
+    // 刷新按钮仍在，两个按钮并存不互相顶替
+    expect(html).toContain('filter-refresh-btn')
+    // 同步全部用自己的图标类，不复制刷新的 lucide-refresh-cw
+    expect(html).toContain('lucide-merge')
+    expect(html).toContain('lucide-refresh-cw')
+  })
+
+  it('没给 onSyncAll 就不渲染，避免在没有该能力的环境里出现死按钮', () => {
+    const html = renderToStaticMarkup(<FilterBar {...baseProps} onRefresh={() => {}} />)
+
+    expect(html).not.toContain('filter-sync-all-btn')
+    expect(html).toContain('filter-refresh-btn')
+  })
+
+  it('忙碌时禁用并带 is-busy，防止重复触发', () => {
+    const html = renderToStaticMarkup(
+      <FilterBar {...baseProps} onSyncAll={() => {}} syncAllBusy />,
+    )
+
+    expect(html).toContain('filter-sync-all-btn')
+    expect(html).toContain('is-busy')
+    expect(html).toMatch(/filter-sync-all-btn[^>]*disabled/)
+  })
+
+  it('工具栏文案说明母库也参与比较（避免误解为「只同步副本」）', () => {
+    const html = renderToStaticMarkup(
+      <FilterBar {...baseProps} onSyncAll={() => {}} />,
+    )
+
+    expect(html).toContain('母库也参与比较')
+  })
+})

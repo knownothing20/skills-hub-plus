@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { getToolSyncState, isActiveSkillTarget } from './skillSyncStatus'
 import { roleOfTarget } from './skillOwner'
 import { isSkillUpdateable } from './skillUpdateability'
+import { updateGoesThroughBaseline } from '../../hooks/useSkillLifecycle'
 import { resolveDisplayTime, resolveTimestampKind } from '../../hooks/skillTimestamp'
 import type {
   ManagedSkill,
@@ -666,7 +667,16 @@ const SkillCard = ({
             onClick={() => onUpdate(skill)}
             disabled={loading || !enabled || !updateable}
             aria-label={updateable ? t('update') : t('updateSourceUnavailable')}
-            title={updateable ? t('update') : t('updateSourceUnavailable')}
+            title={
+              !updateable
+                ? t('updateSourceUnavailable')
+                : updateGoesThroughBaseline(skill)
+                  ? t('updateViaBaseline', {
+                      defaultValue:
+                        '更新：以最新版本为准拉齐所有位置（母库也参与比较）',
+                    })
+                  : t('update')
+            }
           ><RefreshCw size={16} /></button>
           {onIgnore && (
             <button

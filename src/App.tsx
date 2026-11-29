@@ -210,6 +210,51 @@ function App() {
     refreshStaleMirrors,
   ])
 
+  // 全库「以最新为准」同步：后端 reconcile_all 会比对每个技能的基线，
+  // 采纳唯一偏离的那一份，再铺给母库与其余副本。母库在这里没有特权。
+  const [syncAllBusy, setSyncAllBusy] = useState(false)
+  const handleSyncAll = useCallback(async () => {
+    if (syncAllBusy) return
+    setSyncAllBusy(true)
+    setError(null)
+    try {
+      const [adopted, conflicts, unchanged] = await invokeTauri<
+        [number, number, number]
+      >('reconcile_all_now', {})
+      if (conflicts > 0) {
+        setSuccessToastMessage(
+          t('status.syncAllWithConflicts', {
+            adopted,
+            conflicts,
+            unchanged,
+            defaultValue:
+              '已同步 {{adopted}} 个技能；{{conflicts}} 个有冲突需手动指定；{{unchanged}} 个无变化。',
+          }),
+        )
+      } else if (adopted > 0) {
+        setSuccessToastMessage(
+          t('status.syncAllDone', {
+            adopted,
+            unchanged,
+            defaultValue: '已同步 {{adopted}} 个技能，{{unchanged}} 个无变化。',
+          }),
+        )
+      } else {
+        setSuccessToastMessage(
+          t('status.syncAllNothing', {
+            count: unchanged,
+            defaultValue: '全部 {{count}} 个技能都已是同一版本，无需同步。',
+          }),
+        )
+      }
+      await refreshAll()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSyncAllBusy(false)
+    }
+  }, [invokeTauri, refreshAll, setError, setSuccessToastMessage, syncAllBusy, t])
+
   // 后台同步完副本后会让界面重新拉一次数据
   useEffect(() => {
     let unlisten: (() => void) | undefined
@@ -1474,6 +1519,8 @@ function App() {
             ) : null}
             <FilterBar
               onRefresh={refreshAll}
+              onSyncAll={handleSyncAll}
+              syncAllBusy={syncAllBusy}
               sortBy={sortBy}
               searchQuery={searchQuery}
               scopeFilter={scopeFilter}

@@ -2471,6 +2471,26 @@
   border-color: var(--border-strong, #c8c8c4);
 }
 
+/* 「同步全部」：以最新为准拉齐全库。与刷新按钮并排，靠主色区分语义，
+   避免两个都长得像「重读一下」。 */
+.filter-sync-all-btn {
+  margin-left: 4px;
+  color: var(--color-primary, #2563eb);
+  border-color: color-mix(in srgb, var(--color-primary, #2563eb) 35%, transparent);
+}
+.filter-sync-all-btn:hover:not(:disabled) {
+  color: var(--color-primary, #2563eb);
+  border-color: var(--color-primary, #2563eb);
+  background: color-mix(in srgb, var(--color-primary, #2563eb) 8%, transparent);
+}
+.filter-sync-all-btn:disabled {
+  opacity: .5;
+  cursor: default;
+}
+.filter-sync-all-btn.is-busy svg {
+  animation: spin 1s linear infinite;
+}
+
 /* 健康栏 + 刷新按钮同排 */
 .library-health-row {
   display: flex;
