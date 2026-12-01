@@ -2491,6 +2491,26 @@
   animation: spin 1s linear infinite;
 }
 
+/* 「扫描本机技能」：只读探测其它 AI 工具的技能目录，不写任何东西。
+   刻意用中性色而不是主色——主色留给「同步全部」这种真会改动文件的动作。
+   扫描没有全局遮罩（那是安装用的，标题写着「正在安装技能...」），
+   所以这里的转圈是唯一的过程反馈，不能漏。 */
+.filter-scan-local-btn {
+  margin-left: 4px;
+  color: var(--text-secondary);
+}
+.filter-scan-local-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--border-strong, #c8c8c4);
+}
+.filter-scan-local-btn:disabled {
+  opacity: .55;
+  cursor: default;
+}
+.filter-scan-local-btn.is-busy svg {
+  animation: spin 1s linear infinite;
+}
+
 /* 健康栏 + 刷新按钮同排 */
 .library-health-row {
   display: flex;

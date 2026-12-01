@@ -110,4 +110,13 @@ describe('FilterBar — 扫描本机技能按钮', () => {
     expect(html).toContain('is-busy')
     expect(html).toMatch(/filter-scan-local-btn[^>]*disabled/)
   })
+
+  it('扫描中把悬浮提示换成「正在扫描」，让转圈图标有文字说明', () => {
+    const html = renderToStaticMarkup(
+      <FilterBar {...baseProps} onScanLocal={() => {}} scanLocalBusy />,
+    )
+
+    expect(html).toContain('title="filter.scanLocalBusy"')
+    expect(html).not.toContain('title="filter.scanLocalTitle"')
+  })
 })

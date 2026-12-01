@@ -128,8 +128,8 @@ const FilterBar = ({
             className={`filter-refresh-btn filter-scan-local-btn${scanLocalBusy ? ' is-busy' : ''}`}
             onClick={() => onScanLocal()}
             disabled={scanLocalBusy}
-            title={t('filter.scanLocalTitle')}
-            aria-label={t('filter.scanLocal')}
+            title={scanLocalBusy ? t('filter.scanLocalBusy') : t('filter.scanLocalTitle')}
+            aria-label={scanLocalBusy ? t('filter.scanLocalBusy') : t('filter.scanLocal')}
           >
             <Radar size={13} />
           </button>
