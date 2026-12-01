@@ -1,12 +1,16 @@
-//! 跨机器迁移包导出。
+//! 两种导出，用途完全不同，别混用：
 //!
-//! 目标机装好 skill-hub 之后，母库路径由 exe 位置推导（见 `central_repo`）。
-//! 因此「迁移包」只要是一个**同级带 `skills/` 的文件夹**，把 exe 一起放进去，
-//! 目标机解压后双击即可运行、母库自动指向包内的 `skills/`，不需要额外配置。
+//! 1. **迁移包**（`export_bundle`）—— 换电脑跑 skill-hub。
+//!    目标机装好 skill-hub 之后，母库路径由 exe 位置推导（见 `central_repo`）。
+//!    因此迁移包只要是一个**同级带 `skills/` 的文件夹**，把 exe 一起放进去，
+//!    目标机解压后双击即可运行、母库自动指向包内的 `skills/`，不需要额外配置。
+//!    这里只做「按技能名复制目录 + 可选附带程序本体」，不压缩：
+//!    目标机的动作就是双击，多一步解压反而更麻烦；而且程序本体 8 MB 以上，
+//!    压缩收益很低。
 //!
-//! 这里只做「按技能名复制目录 + 可选附带程序本体」，不压缩：
-//! 目标机的动作就是双击，多一步解压反而更麻烦；而且程序本体 8 MB 以上，
-//! 压缩收益很低。
+//! 2. **技能包**（`export_skill_packages`）—— 把技能导入到别的 AI 工具。
+//!    每个技能一个 zip，压缩包根目录直接是 `SKILL.md`。这类导入器只看包根目录，
+//!    套一层 `skills/foo/` 就会被判定成「缺少 SKILL.md」而拒绝。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -117,6 +121,135 @@ pub fn export_bundle<R: tauri::Runtime>(
     })
 }
 
+pub struct ExportPackagesRequest {
+    /// 要导出的技能名（母库下的目录名）。
+    pub skill_names: Vec<String>,
+    /// 压缩包输出目录。不存在时自动创建。
+    pub dest_dir: PathBuf,
+}
+
+pub struct ExportPackagesSummary {
+    pub dest_dir: PathBuf,
+    /// 生成的压缩包文件名（如 `foo.zip`），顺序与请求一致。
+    pub packages: Vec<String>,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    /// 因为不在母库里而跳过的名字。
+    pub skipped: Vec<String>,
+}
+
+/// 把每个选中的技能打成独立 zip，**压缩包根目录直接就是 `SKILL.md`**。
+///
+/// 这是给「导入到其它 AI 工具」用的：那类导入器只看压缩包根目录，
+/// 一旦套成 `skills/foo/SKILL.md` 就会被判定成「缺少 SKILL.md」而拒绝导入。
+/// 所以这里刻意不复用迁移包的目录层级——两者的目标完全不同：
+///   - 迁移包：给 skill-hub 自己搬家，必须保留 `skills/` 层级和 exe
+///   - 技能包：给别的工具导入，必须让 SKILL.md 位于压缩包根部
+pub fn export_skill_packages<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    store: &SkillStore,
+    request: &ExportPackagesRequest,
+) -> Result<ExportPackagesSummary> {
+    if request.skill_names.is_empty() {
+        anyhow::bail!("EXPORT_EMPTY|请先选择要导出的技能");
+    }
+
+    let central = resolve_central_repo_path(app, store)?;
+    if !central.is_dir() {
+        anyhow::bail!("EXPORT_NO_CENTRAL|母库目录不存在：{}", central.display());
+    }
+
+    let dest = request.dest_dir.clone();
+    // 把压缩包写进母库会污染母库（还可能被下一次扫描当成新技能），直接拒绝。
+    if is_within(&dest, &central) {
+        anyhow::bail!(
+            "EXPORT_INTO_CENTRAL|目标文件夹不能是母库本身，也不能放在母库内部（{}）",
+            central.display()
+        );
+    }
+    fs::create_dir_all(&dest).with_context(|| format!("create {}", dest.display()))?;
+
+    let mut packages: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    let mut file_count = 0usize;
+    let mut total_bytes = 0u64;
+
+    for name in &request.skill_names {
+        let source = direct_skill_child(&central, name)?;
+        if !source.is_dir() {
+            skipped.push(name.clone());
+            continue;
+        }
+        let file_name = format!("{name}.zip");
+        let zip_path = dest.join(&file_name);
+        let (files, bytes) =
+            write_skill_zip(&source, &zip_path).with_context(|| format!("zip skill {name}"))?;
+        file_count += files;
+        total_bytes += bytes;
+        packages.push(file_name);
+    }
+
+    if packages.is_empty() {
+        anyhow::bail!("EXPORT_NOTHING|选中的技能在母库里都不存在，没有可导出的内容");
+    }
+
+    Ok(ExportPackagesSummary {
+        dest_dir: dest,
+        packages,
+        file_count,
+        total_bytes,
+        skipped,
+    })
+}
+
+/// 把技能目录写进 zip，条目名相对技能根目录（`SKILL.md`、`scripts/x.py`…）。
+/// 返回 (文件数, 原始字节数)。
+fn write_skill_zip(source: &Path, zip_path: &Path) -> Result<(usize, u64)> {
+    let file =
+        fs::File::create(zip_path).with_context(|| format!("create {}", zip_path.display()))?;
+    let mut writer = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    // 显式栈而不是递归：技能目录层级不深，但这样不必担心深目录爆栈。
+    let mut pending = vec![source.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).with_context(|| format!("read {}", dir.display()))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name_str: &str = &name.to_string_lossy();
+            let path = entry.path();
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                if SKIP_DIR_NAMES.contains(&name_str) {
+                    continue;
+                }
+                pending.push(path);
+            } else if file_type.is_file() {
+                // 相对路径 = 压缩包内路径。根目录就是技能根，不能再套一层名字。
+                let relative = path
+                    .strip_prefix(source)
+                    .with_context(|| format!("strip prefix {}", path.display()))?;
+                // zip 规范要求用 `/` 分隔，Windows 的 `\` 会让部分解压器建出怪目录名。
+                let entry_name = relative.to_string_lossy().replace('\\', "/");
+                writer
+                    .start_file(entry_name, options)
+                    .with_context(|| format!("add {} to zip", path.display()))?;
+                let mut input =
+                    fs::File::open(&path).with_context(|| format!("open {}", path.display()))?;
+                bytes += std::io::copy(&mut input, &mut writer)
+                    .with_context(|| format!("write {}", path.display()))?;
+                files += 1;
+            }
+            // 符号链接不打包：跨机器后目标可能不存在，且不该外带。
+        }
+    }
+    writer.finish().context("finish zip")?;
+    Ok((files, bytes))
+}
+
 /// 递归复制一个技能目录，跳过缓存目录。返回 (文件数, 总字节数)。
 fn copy_skill_tree(source: &Path, target: &Path) -> Result<(usize, u64)> {
     let mut files = 0usize;
@@ -221,4 +354,49 @@ fn is_within(child: &Path, parent: &Path) -> bool {
         return false;
     };
     child.starts_with(&parent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 这是用户实际踩到的坑：导出包根目录是 `skills/foo/SKILL.md`，
+    /// 导入到 Gemini 这类工具时被判定「缺少 SKILL.md」。技能包的条目名
+    /// 必须是相对技能根目录的路径，`SKILL.md` 直接位于包根。
+    #[test]
+    fn skill_zip_puts_skill_md_at_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("demo-skill");
+        fs::create_dir_all(skill.join("scripts")).unwrap();
+        fs::write(skill.join("SKILL.md"), "# demo\n").unwrap();
+        fs::write(skill.join("scripts/run.py"), "print(1)\n").unwrap();
+        // 缓存目录必须被跳过，否则包体积会被 node_modules 撑爆
+        fs::create_dir_all(skill.join("node_modules/pkg")).unwrap();
+        fs::write(skill.join("node_modules/pkg/index.js"), "x").unwrap();
+
+        let zip_path = dir.path().join("demo-skill.zip");
+        let (files, bytes) = write_skill_zip(&skill, &zip_path).unwrap();
+        assert_eq!(files, 2, "只应有 SKILL.md 与 scripts/run.py");
+        assert!(bytes > 0);
+
+        let mut archive = zip::ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+        let names: Vec<String> = (0..archive.len())
+            .map(|i| archive.by_index(i).unwrap().name().to_string())
+            .collect();
+
+        assert!(
+            names.contains(&"SKILL.md".to_string()),
+            "SKILL.md 必须在压缩包根目录，实际条目：{names:?}"
+        );
+        assert!(names.contains(&"scripts/run.py".to_string()));
+        assert!(
+            !names.iter().any(|n| n.starts_with("node_modules")),
+            "缓存目录不该进包：{names:?}"
+        );
+        // 不能再套一层技能名目录
+        assert!(
+            !names.iter().any(|n| n.starts_with("demo-skill/")),
+            "压缩包内不该再有技能名这一层：{names:?}"
+        );
+    }
 }

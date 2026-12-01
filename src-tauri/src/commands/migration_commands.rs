@@ -3,7 +3,10 @@
 use serde::Serialize;
 use tauri::State;
 
-use crate::core::migration::{export_bundle, ExportRequest};
+use crate::core::migration::{
+    export_bundle, export_skill_packages as export_skill_packages_core, ExportPackagesRequest,
+    ExportRequest,
+};
 use crate::core::skill_store::SkillStore;
 
 #[derive(Serialize)]
@@ -46,6 +49,50 @@ pub async fn export_skills_bundle(
             file_count: summary.file_count,
             total_bytes: summary.total_bytes,
             exe_included: summary.exe_included,
+            skipped: summary.skipped,
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| format!("{err:#}"))
+}
+
+#[derive(Serialize)]
+pub struct ExportSkillPackagesResultDto {
+    /// 压缩包输出目录。
+    pub dest_dir: String,
+    /// 生成的压缩包文件名（如 `foo.zip`）。
+    pub packages: Vec<String>,
+    /// 打进包里的文件总数。
+    pub file_count: usize,
+    /// 原始内容总字节数（压缩前）。
+    pub total_bytes: u64,
+    /// 因为母库里找不到而跳过的名字。
+    pub skipped: Vec<String>,
+}
+
+/// 导出技能包：每个技能一个 zip，压缩包根目录直接是 `SKILL.md`。
+/// 与 `export_skills_bundle`（迁移包）用途不同，别互相替代。
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn export_skill_packages(
+    app: tauri::AppHandle,
+    store: State<'_, SkillStore>,
+    skillNames: Vec<String>,
+    destDir: String,
+) -> Result<ExportSkillPackagesResultDto, String> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<ExportSkillPackagesResultDto> {
+        let request = ExportPackagesRequest {
+            skill_names: skillNames,
+            dest_dir: std::path::PathBuf::from(destDir),
+        };
+        let summary = export_skill_packages_core(&app, &store, &request)?;
+        Ok(ExportSkillPackagesResultDto {
+            dest_dir: summary.dest_dir.to_string_lossy().to_string(),
+            packages: summary.packages,
+            file_count: summary.file_count,
+            total_bytes: summary.total_bytes,
             skipped: summary.skipped,
         })
     })

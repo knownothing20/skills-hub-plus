@@ -528,6 +528,7 @@ pub fn run() {
             commands::reconcile_skill_now,
             commands::reconcile_all_now,
             commands::export_skills_bundle,
+            commands::export_skill_packages,
             commands::adopt_target_as_latest,
             commands::refresh_skill_mirror,
             commands::list_central_library,

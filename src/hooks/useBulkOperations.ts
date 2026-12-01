@@ -86,6 +86,8 @@ export interface UseBulkOperationsReturn {
   handleCloseBulkExport: () => void
   handlePickBulkExportDest: () => Promise<void>
   handleToggleBulkExportIncludeExe: () => void
+  bulkExportMode: 'packages' | 'bundle'
+  setBulkExportMode: (mode: 'packages' | 'bundle') => void
   handleConfirmBulkExport: () => Promise<void>
   handleBulkUpdate: () => Promise<void>
   handleToggleBulkEnabled: () => Promise<void>
@@ -124,6 +126,9 @@ export function useBulkOperations({
   const [showBulkExportModal, setShowBulkExportModal] = useState(false)
   const [bulkExportDestDir, setBulkExportDestDir] = useState('')
   const [bulkExportIncludeExe, setBulkExportIncludeExe] = useState(true)
+  // 两种导出用途完全不同：packages 是给别的 AI 工具导入（每个技能一个 zip，
+  // 根目录直接 SKILL.md）；bundle 是换电脑跑 skill-hub（文件夹 + exe）。
+  const [bulkExportMode, setBulkExportMode] = useState<'packages' | 'bundle'>('packages')
   const [bulkSyncToolIds, setBulkSyncToolIds] = useState<string[]>([])
 
   const bulkSelectedSkills = useMemo(() => {
@@ -325,6 +330,43 @@ export function useBulkOperations({
     setLoadingStartAt(Date.now())
     setError(null)
     try {
+      if (bulkExportMode === 'packages') {
+        setActionMessage(
+          t('bulk.exportPackagesProgress', { count: bulkSelectedNames.length }),
+        )
+        const packed = await invokeTauri<{
+          dest_dir: string
+          packages: string[]
+          file_count: number
+          total_bytes: number
+          skipped: string[]
+        }>('export_skill_packages', {
+          skillNames: bulkSelectedNames,
+          destDir: bulkExportDestDir,
+        })
+
+        setShowBulkExportModal(false)
+        setBulkSelectedIds([])
+        setBulkMode(false)
+
+        setSuccessToastMessage(
+          t('bulk.exportPackagesSuccess', {
+            count: packed.packages.length,
+            size: formatBytes(packed.total_bytes),
+            dir: packed.dest_dir,
+          }),
+        )
+        if (packed.skipped.length > 0) {
+          setError(
+            t('bulk.exportSkipped', {
+              count: packed.skipped.length,
+              names: packed.skipped.join('、'),
+            }),
+          )
+        }
+        return
+      }
+
       setActionMessage(
         t('bulk.exportProgress', {
           count: bulkSelectedNames.length,
@@ -374,6 +416,7 @@ export function useBulkOperations({
   }, [
     bulkExportDestDir,
     bulkExportIncludeExe,
+    bulkExportMode,
     bulkSelectedNames,
     setActionMessage,
     setError,
@@ -917,6 +960,8 @@ export function useBulkOperations({
     handleCloseBulkExport,
     handlePickBulkExportDest,
     handleToggleBulkExportIncludeExe,
+    bulkExportMode,
+    setBulkExportMode,
     handleConfirmBulkExport,
     handleBulkUpdate,
     handleToggleBulkEnabled,

@@ -50,6 +50,10 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 uuid = { version = "1", features = ["v4"] }
 urlencoding = "2.1"
 trash = { version = "=5.2.6", default-features = false, features = ["coinit_multithreaded"] }
+# 只用来把单个技能打成 zip（导入其它 AI 工具用）。显式关掉默认特性：
+# 默认会带上 bzip2 / zstd / lzma，都要 C 工具链，编译时间和产物体积都不划算，
+# deflate（flate2 + miniz_oxide）纯 Rust 够用。
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }

@@ -993,6 +993,8 @@ function App() {
     showBulkExportModal,
     bulkExportDestDir,
     bulkExportIncludeExe,
+    bulkExportMode,
+    setBulkExportMode,
     bulkSyncToolIds,
     handleToggleBulkMode,
     handleToggleBulkSelection,
@@ -1879,6 +1881,8 @@ function App() {
         skillNames={bulkSelectedNames}
         destDir={bulkExportDestDir}
         includeExe={bulkExportIncludeExe}
+        mode={bulkExportMode}
+        onModeChange={setBulkExportMode}
         onPickDest={() => void handlePickBulkExportDest()}
         onToggleIncludeExe={handleToggleBulkExportIncludeExe}
         onRequestClose={handleCloseBulkExport}

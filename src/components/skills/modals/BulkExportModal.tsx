@@ -8,6 +8,9 @@ type BulkExportModalProps = {
   skillNames: string[]
   destDir: string
   includeExe: boolean
+  /** packages = 给别的 AI 工具导入；bundle = 换电脑跑 skill-hub */
+  mode: 'packages' | 'bundle'
+  onModeChange: (mode: 'packages' | 'bundle') => void
   onPickDest: () => void
   onToggleIncludeExe: () => void
   onRequestClose: () => void
@@ -21,6 +24,8 @@ const BulkExportModal = ({
   skillNames,
   destDir,
   includeExe,
+  mode,
+  onModeChange,
   onPickDest,
   onToggleIncludeExe,
   onRequestClose,
@@ -47,8 +52,9 @@ const BulkExportModal = ({
             })}
           </div>
           <div className="delete-desc">
-            {t('bulk.exportBody', {
-            })}
+            {mode === 'packages'
+              ? t('bulk.exportBodyPackages', {})
+              : t('bulk.exportBody', {})}
           </div>
           <div className="bulk-delete-list">
             {skillNames.slice(0, 6).map((name, index) => (
@@ -62,9 +68,69 @@ const BulkExportModal = ({
           <div
             style={{
               display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+              marginTop: '14px',
+            }}
+          >
+            {(
+              [
+                {
+                  value: 'packages' as const,
+                  label: t('bulk.exportModePackages', {}),
+                  hint: t('bulk.exportModePackagesHint', {}),
+                },
+                {
+                  value: 'bundle' as const,
+                  label: t('bulk.exportModeBundle', {}),
+                  hint: t('bulk.exportModeBundleHint', {}),
+                },
+              ]
+            ).map((option) => {
+              const active = mode === option.value
+              return (
+                <label
+                  key={option.value}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '9px',
+                    padding: '10px 12px',
+                    border: `1px solid ${active ? 'var(--color-primary, #2563eb)' : 'var(--border-color, #e5e7eb)'}`,
+                    borderRadius: '8px',
+                    background: active
+                      ? 'color-mix(in srgb, var(--color-primary, #2563eb) 6%, transparent)'
+                      : 'transparent',
+                    cursor: loading ? 'default' : 'pointer',
+                  }}
+                >
+                  <input
+                    type="radio"
+                    name="bulk-export-mode"
+                    checked={active}
+                    onChange={() => onModeChange(option.value)}
+                    disabled={loading}
+                    style={{ marginTop: '3px', flexShrink: 0 }}
+                  />
+                  <span style={{ fontSize: '13px', lineHeight: 1.55 }}>
+                    <strong style={{ display: 'block', fontWeight: 500 }}>
+                      {option.label}
+                    </strong>
+                    <span style={{ color: '#6b7280', fontSize: '12px' }}>
+                      {option.hint}
+                    </span>
+                  </span>
+                </label>
+              )
+            })}
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
               alignItems: 'center',
               gap: '10px',
-              marginTop: '14px',
+              marginTop: '12px',
               padding: '10px 12px',
               border: '1px solid var(--border-color, #e5e7eb)',
               borderRadius: '8px',
@@ -96,36 +162,38 @@ const BulkExportModal = ({
             </button>
           </div>
 
-          <label
-            style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: '9px',
-              marginTop: '12px',
-              cursor: loading ? 'default' : 'pointer',
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={includeExe}
-              onChange={onToggleIncludeExe}
-              disabled={loading}
-              style={{ marginTop: '3px', flexShrink: 0 }}
-            />
-            <span style={{ fontSize: '13px', lineHeight: 1.55 }}>
-              <strong style={{ display: 'block', fontWeight: 500 }}>
-                {t('bulk.exportIncludeExe', {
-                })}
-              </strong>
-              <span style={{ color: '#6b7280', fontSize: '12px' }}>
-                {includeExe
-                  ? t('bulk.exportIncludeExeHint', {
-                    })
-                  : t('bulk.exportNoExeHint', {
-                    })}
+          {mode === 'bundle' ? (
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '9px',
+                marginTop: '12px',
+                cursor: loading ? 'default' : 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={includeExe}
+                onChange={onToggleIncludeExe}
+                disabled={loading}
+                style={{ marginTop: '3px', flexShrink: 0 }}
+              />
+              <span style={{ fontSize: '13px', lineHeight: 1.55 }}>
+                <strong style={{ display: 'block', fontWeight: 500 }}>
+                  {t('bulk.exportIncludeExe', {
+                  })}
+                </strong>
+                <span style={{ color: '#6b7280', fontSize: '12px' }}>
+                  {includeExe
+                    ? t('bulk.exportIncludeExeHint', {
+                      })
+                    : t('bulk.exportNoExeHint', {
+                      })}
+                </span>
               </span>
-            </span>
-          </label>
+            </label>
+          ) : null}
 
           <div className="delete-warning" style={{ marginTop: '12px' }}>
             <ul>
@@ -134,8 +202,9 @@ const BulkExportModal = ({
                 })}
               </li>
               <li>
-                {t('bulk.exportWarningLayout', {
-                })}
+                {mode === 'packages'
+                  ? t('bulk.exportWarningLayoutPackages', {})
+                  : t('bulk.exportWarningLayout', {})}
               </li>
             </ul>
           </div>
