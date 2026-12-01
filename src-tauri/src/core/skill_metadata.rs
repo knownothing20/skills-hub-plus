@@ -56,26 +56,76 @@ fn sanitize_version(raw: &str) -> Option<String> {
 /// 只扫 frontmatter 区间（第一个 `---` 到第二个 `---`），不碰正文：
 /// 正文里出现 `version: 2` 这类字样很常见（示例配置、代码块），
 /// 全局搜索会误命中。
+///
+/// 两种写法都认，顶层优先：
+///   1. 顶层 `version: 1.2.3`
+///   2. `metadata:` 块下的第一层 `version: 1.2.3`
+///
+/// 第 2 种是 Agent Skills 生态里的常见约定——`metadata` 是规范里唯一的自定义
+/// 字段，很多技能模板把版本号放这儿。早先实现把「所有缩进的 version」一律当成
+/// 子对象丢弃，结果 30 个真实技能明明写了版本号却显示成「未声明」。
+/// 但 `metadata` 之外的更深层（如 `config.version`）仍然忽略：那确实不是技能版本。
 fn version_from_frontmatter(text: &str) -> Option<String> {
     let mut lines = text.lines();
     // 第一行必须是 `---`，否则不是 frontmatter
     if lines.next().map(str::trim) != Some("---") {
         return None;
     }
+
+    let mut top_level: Option<String> = None;
+    let mut metadata_version: Option<String> = None;
+    let mut in_metadata = false;
+    // `metadata:` 块内第一层子项的缩进量，用来挡住更深层的 version
+    let mut metadata_child_indent: Option<usize> = None;
+
     for line in lines {
         let trimmed = line.trim();
         if trimmed == "---" {
             break;
         }
-        // 只在顶层匹配：缩进的 `version:` 属于某个子对象，不是技能版本
-        if leading_spaces(line) != 0 {
+        if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
+
+        let indent = leading_spaces(line);
+
+        if indent == 0 {
+            // 顶层键：先离开 metadata 块
+            in_metadata = false;
+            metadata_child_indent = None;
+
+            if trimmed == "metadata:" {
+                in_metadata = true;
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("version:") {
+                if top_level.is_none() {
+                    top_level = sanitize_version(rest);
+                }
+            }
+            continue;
+        }
+
+        if !in_metadata {
+            continue;
+        }
+
+        // 只认 metadata 的第一层子项，更深的缩进不是技能版本
+        if let Some(expected) = metadata_child_indent {
+            if expected != indent {
+                continue;
+            }
+        } else {
+            metadata_child_indent = Some(indent);
+        }
         if let Some(rest) = trimmed.strip_prefix("version:") {
-            return sanitize_version(rest);
+            if metadata_version.is_none() {
+                metadata_version = sanitize_version(rest);
+            }
         }
     }
-    None
+
+    top_level.or(metadata_version)
 }
 
 /// 从 `manifest.json` 里取顶层 `version`。
@@ -1260,9 +1310,39 @@ mod tests {
     }
 
     #[test]
-    fn nested_version_key_is_ignored() {
-        // 缩进的 version 属于某个子对象，不是技能版本
+    fn metadata_version_is_read() {
+        // metadata 是 Agent Skills 规范里唯一的自定义字段，把版本号放这儿很常见。
+        // 早先实现把所有缩进的 version 一律丢弃，30 个真实技能因此显示成「未声明」。
         let text = "---\nname: x\nmetadata:\n  version: 9.9.9\n---\n";
+        assert_eq!(version_from_frontmatter(text), Some("9.9.9".to_string()));
+    }
+
+    #[test]
+    fn metadata_version_survives_other_metadata_keys() {
+        // 版本号不一定是 metadata 的第一个子项
+        let text = "---\nname: x\nmetadata:\n  author: leon\n  version: \"1.4.2\"\n  tags: [a, b]\n---\n";
+        assert_eq!(version_from_frontmatter(text), Some("1.4.2".to_string()));
+    }
+
+    #[test]
+    fn top_level_version_wins_over_metadata() {
+        let text = "---\nname: x\nmetadata:\n  version: 9.9.9\nversion: 1.0.0\n---\n";
+        assert_eq!(version_from_frontmatter(text), Some("1.0.0".to_string()));
+    }
+
+    #[test]
+    fn version_deeper_than_metadata_is_ignored() {
+        // config.version / metadata 的孙层都不是技能版本
+        let text = "---\nname: x\nconfig:\n  version: 7.7.7\n---\n";
+        assert_eq!(version_from_frontmatter(text), None);
+        let text = "---\nname: x\nmetadata:\n  build:\n    version: 7.7.7\n---\n";
+        assert_eq!(version_from_frontmatter(text), None);
+    }
+
+    #[test]
+    fn metadata_block_ends_at_next_top_level_key() {
+        // 顶层键之后的缩进内容不属于 metadata，不能误读
+        let text = "---\nname: x\nmetadata:\n  author: leon\nconfig:\n  version: 3.3.3\n---\n";
         assert_eq!(version_from_frontmatter(text), None);
     }
 
