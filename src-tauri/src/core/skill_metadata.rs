@@ -1320,7 +1320,8 @@ mod tests {
     #[test]
     fn metadata_version_survives_other_metadata_keys() {
         // 版本号不一定是 metadata 的第一个子项
-        let text = "---\nname: x\nmetadata:\n  author: leon\n  version: \"1.4.2\"\n  tags: [a, b]\n---\n";
+        let text =
+            "---\nname: x\nmetadata:\n  author: leon\n  version: \"1.4.2\"\n  tags: [a, b]\n---\n";
         assert_eq!(version_from_frontmatter(text), Some("1.4.2".to_string()));
     }
 
