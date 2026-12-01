@@ -527,6 +527,7 @@ pub fn run() {
             commands::get_peer_version_map,
             commands::reconcile_skill_now,
             commands::reconcile_all_now,
+            commands::export_skills_bundle,
             commands::adopt_target_as_latest,
             commands::refresh_skill_mirror,
             commands::list_central_library,

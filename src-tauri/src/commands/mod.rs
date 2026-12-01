@@ -4,6 +4,7 @@ pub mod health_commands;
 pub mod install_commands;
 pub mod library_commands;
 pub mod lock_commands;
+pub mod migration_commands;
 pub mod onboarding_commands;
 pub mod peer_commands;
 pub mod setting_commands;
@@ -25,6 +26,8 @@ pub use install_commands::*;
 pub use library_commands::*;
 #[allow(unused_imports)]
 pub use lock_commands::*;
+#[allow(unused_imports)]
+pub use migration_commands::*;
 #[allow(unused_imports)]
 pub use onboarding_commands::*;
 #[allow(unused_imports)]

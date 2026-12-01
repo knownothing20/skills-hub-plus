@@ -6,6 +6,18 @@ import { filterUpdateableSkills } from '../components/skills/skillUpdateability'
 import { invokeManagedSkillEnabledTransition } from '../components/skills/skillEnabledTransition'
 import type { ManagedSkill, ToolOption, UpdateResultDto } from '../components/skills/types'
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB']
+  let value = bytes / 1024
+  let unitIndex = 0
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024
+    unitIndex += 1
+  }
+  return `${value.toFixed(1)} ${units[unitIndex]}`
+}
+
 export interface UseBulkOperationsOptions {
   managedSkills: ManagedSkill[]
   visibleSkills: ManagedSkill[]
@@ -48,6 +60,10 @@ export interface UseBulkOperationsReturn {
   setShowBulkIgnoreModal: React.Dispatch<React.SetStateAction<boolean>>
   showBulkTagsModal: boolean
   setShowBulkTagsModal: React.Dispatch<React.SetStateAction<boolean>>
+  showBulkExportModal: boolean
+  setShowBulkExportModal: React.Dispatch<React.SetStateAction<boolean>>
+  bulkExportDestDir: string
+  bulkExportIncludeExe: boolean
   bulkSyncToolIds: string[]
   setBulkSyncToolIds: React.Dispatch<React.SetStateAction<string[]>>
   handleToggleBulkMode: () => void
@@ -66,6 +82,11 @@ export interface UseBulkOperationsReturn {
   handleOpenBulkTags: () => void
   handleCloseBulkTags: () => void
   handleConfirmBulkTags: (addTagIds: number[], removeTagIds: number[]) => Promise<void>
+  handleOpenBulkExport: () => void
+  handleCloseBulkExport: () => void
+  handlePickBulkExportDest: () => Promise<void>
+  handleToggleBulkExportIncludeExe: () => void
+  handleConfirmBulkExport: () => Promise<void>
   handleBulkUpdate: () => Promise<void>
   handleToggleBulkEnabled: () => Promise<void>
   resetBulkState: () => void
@@ -100,6 +121,9 @@ export function useBulkOperations({
   const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false)
   const [showBulkIgnoreModal, setShowBulkIgnoreModal] = useState(false)
   const [showBulkTagsModal, setShowBulkTagsModal] = useState(false)
+  const [showBulkExportModal, setShowBulkExportModal] = useState(false)
+  const [bulkExportDestDir, setBulkExportDestDir] = useState('')
+  const [bulkExportIncludeExe, setBulkExportIncludeExe] = useState(true)
   const [bulkSyncToolIds, setBulkSyncToolIds] = useState<string[]>([])
 
   const bulkSelectedSkills = useMemo(() => {
@@ -147,6 +171,8 @@ export function useBulkOperations({
     setShowBulkDeleteModal(false)
     setShowBulkIgnoreModal(false)
     setShowBulkTagsModal(false)
+    setShowBulkExportModal(false)
+    setBulkExportDestDir('')
     setBulkSyncToolIds([])
   }, [])
 
@@ -159,6 +185,7 @@ export function useBulkOperations({
         setShowBulkDeleteModal(false)
         setShowBulkIgnoreModal(false)
         setShowBulkTagsModal(false)
+        setShowBulkExportModal(false)
       }
       return next
     })
@@ -255,6 +282,110 @@ export function useBulkOperations({
   const handleCloseBulkTags = useCallback(() => {
     if (!loading) setShowBulkTagsModal(false)
   }, [loading])
+
+  const handleOpenBulkExport = useCallback(() => {
+    if (bulkSelectedIds.length === 0) return
+    setShowBulkExportModal(true)
+  }, [bulkSelectedIds.length])
+
+  const handleCloseBulkExport = useCallback(() => {
+    if (!loading) setShowBulkExportModal(false)
+  }, [loading])
+
+  const handlePickBulkExportDest = useCallback(async () => {
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog')
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        title: t('bulk.exportPickFolderTitle', {
+          defaultValue: '选择导出位置',
+        }),
+      })
+      if (!selected || Array.isArray(selected)) return
+      setBulkExportDestDir(selected)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }, [setError, t])
+
+  const handleToggleBulkExportIncludeExe = useCallback(() => {
+    setBulkExportIncludeExe((current) => !current)
+  }, [])
+
+  const handleConfirmBulkExport = useCallback(async () => {
+    if (bulkSelectedNames.length === 0) return
+    if (!bulkExportDestDir) {
+      toast.error(
+        t('bulk.exportNeedFolder', { defaultValue: '请先选择目标文件夹' }),
+      )
+      return
+    }
+
+    setLoading(true)
+    setLoadingStartAt(Date.now())
+    setError(null)
+    try {
+      setActionMessage(
+        t('bulk.exportProgress', {
+          count: bulkSelectedNames.length,
+          defaultValue: `正在导出 ${bulkSelectedNames.length} 个 Skills...`,
+        }),
+      )
+      const result = await invokeTauri<{
+        dest_dir: string
+        skill_names: string[]
+        file_count: number
+        total_bytes: number
+        exe_included: boolean
+        skipped: string[]
+      }>('export_skills_bundle', {
+        skillNames: bulkSelectedNames,
+        destDir: bulkExportDestDir,
+        includeExe: bulkExportIncludeExe,
+      })
+
+      setShowBulkExportModal(false)
+      setBulkSelectedIds([])
+      setBulkMode(false)
+
+      const sizeText = formatBytes(result.total_bytes)
+      setSuccessToastMessage(
+        t('bulk.exportSuccess', {
+          count: result.skill_names.length,
+          files: result.file_count,
+          size: sizeText,
+          dir: result.dest_dir,
+          defaultValue: `已导出 ${result.skill_names.length} 个 Skills（${result.file_count} 个文件，${sizeText}）到 ${result.dest_dir}`,
+        }),
+      )
+      if (result.skipped.length > 0) {
+        setError(
+          t('bulk.exportSkipped', {
+            count: result.skipped.length,
+            names: result.skipped.join('、'),
+            defaultValue: `有 ${result.skipped.length} 个技能在母库中不存在，已跳过：${result.skipped.join('、')}`,
+          }),
+        )
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+      setLoadingStartAt(null)
+      setActionMessage(null)
+    }
+  }, [
+    bulkExportDestDir,
+    bulkExportIncludeExe,
+    bulkSelectedNames,
+    setActionMessage,
+    setError,
+    setLoading,
+    setLoadingStartAt,
+    setSuccessToastMessage,
+    t,
+  ])
 
   const handleConfirmBulkTags = useCallback(
     async (addTagIds: number[], removeTagIds: number[]) => {
@@ -766,6 +897,10 @@ export function useBulkOperations({
     setShowBulkIgnoreModal,
     showBulkTagsModal,
     setShowBulkTagsModal,
+    showBulkExportModal,
+    setShowBulkExportModal,
+    bulkExportDestDir,
+    bulkExportIncludeExe,
     bulkSyncToolIds,
     setBulkSyncToolIds,
     handleToggleBulkMode,
@@ -784,6 +919,11 @@ export function useBulkOperations({
     handleOpenBulkTags,
     handleCloseBulkTags,
     handleConfirmBulkTags,
+    handleOpenBulkExport,
+    handleCloseBulkExport,
+    handlePickBulkExportDest,
+    handleToggleBulkExportIncludeExe,
+    handleConfirmBulkExport,
     handleBulkUpdate,
     handleToggleBulkEnabled,
     resetBulkState,

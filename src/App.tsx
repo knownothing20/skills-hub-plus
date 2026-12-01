@@ -34,6 +34,7 @@ import SkillsList from './components/skills/SkillsList'
 import TagsPage from './components/skills/TagsPage'
 import AddSkillModal from './components/skills/modals/AddSkillModal'
 import BulkDeleteModal from './components/skills/modals/BulkDeleteModal'
+import BulkExportModal from './components/skills/modals/BulkExportModal'
 import BulkIgnoreModal from './components/skills/modals/BulkIgnoreModal'
 import BulkSyncModal from './components/skills/modals/BulkSyncModal'
 import BulkTagsModal from './components/skills/modals/BulkTagsModal'
@@ -990,6 +991,9 @@ function App() {
     showBulkDeleteModal,
     showBulkIgnoreModal,
     showBulkTagsModal,
+    showBulkExportModal,
+    bulkExportDestDir,
+    bulkExportIncludeExe,
     bulkSyncToolIds,
     handleToggleBulkMode,
     handleToggleBulkSelection,
@@ -1007,6 +1011,11 @@ function App() {
     handleOpenBulkTags,
     handleCloseBulkTags,
     handleConfirmBulkTags,
+    handleOpenBulkExport,
+    handleCloseBulkExport,
+    handlePickBulkExportDest,
+    handleToggleBulkExportIncludeExe,
+    handleConfirmBulkExport,
     handleBulkUpdate,
     handleToggleBulkEnabled,
     resetBulkState,
@@ -1652,6 +1661,17 @@ function App() {
                     {t('bulk.ignore', { defaultValue: '屏蔽' })}
                   </button>
                   <button
+                    className="btn btn-secondary"
+                    type="button"
+                    onClick={handleOpenBulkExport}
+                    disabled={loading || bulkSelectedIds.length === 0}
+                    title={t('bulk.exportHint', {
+                      defaultValue: '把这批技能复制成一个可以带到其他电脑的文件夹',
+                    })}
+                  >
+                    {t('bulk.export', { defaultValue: '导出' })}
+                  </button>
+                  <button
                     className="btn btn-danger"
                     type="button"
                     onClick={handleOpenBulkDelete}
@@ -1845,6 +1865,19 @@ function App() {
         skillNames={bulkSelectedNames}
         onRequestClose={handleCloseBulkIgnore}
         onConfirm={() => void handleConfirmBulkIgnore()}
+        t={t}
+      />
+
+      <BulkExportModal
+        open={showBulkExportModal}
+        loading={loading}
+        skillNames={bulkSelectedNames}
+        destDir={bulkExportDestDir}
+        includeExe={bulkExportIncludeExe}
+        onPickDest={() => void handlePickBulkExportDest()}
+        onToggleIncludeExe={handleToggleBulkExportIncludeExe}
+        onRequestClose={handleCloseBulkExport}
+        onConfirm={() => void handleConfirmBulkExport()}
         t={t}
       />
 
