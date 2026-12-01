@@ -250,7 +250,7 @@ const SettingsPage = ({
       const selected = await open({
         directory: true,
         multiple: false,
-        title: '选择备份存储目录',
+        title: t('pickBackupDir'),
       })
       if (selected && typeof selected === 'string') {
         await handleBackupDirChange(selected)
@@ -674,7 +674,7 @@ const SettingsPage = ({
                     onClick={() => void handleCreateBackup()}
                   >
                     <RefreshCw size={14} className={isBackingUp ? 'spin' : ''} style={{ marginRight: '6px' }} />
-                    {isBackingUp ? '正在备份...' : t('backupNowBtn')}
+                    {isBackingUp ? t('backingUp') : t('backupNowBtn')}
                   </button>
                   <button
                     className="btn btn-secondary"
@@ -684,7 +684,7 @@ const SettingsPage = ({
                     style={{ borderColor: 'var(--color-border-warning, #f59e0b)' }}
                   >
                     <Archive size={14} style={{ marginRight: '6px' }} />
-                    {isRestoring ? '正在恢复...' : t('backupRestoreBtn')}
+                    {isRestoring ? t('restoring') : t('backupRestoreBtn')}
                   </button>
                 </div>
               </div>

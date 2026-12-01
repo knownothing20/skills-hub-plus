@@ -299,7 +299,6 @@ export function useBulkOperations({
         directory: true,
         multiple: false,
         title: t('bulk.exportPickFolderTitle', {
-          defaultValue: '选择导出位置',
         }),
       })
       if (!selected || Array.isArray(selected)) return
@@ -317,7 +316,7 @@ export function useBulkOperations({
     if (bulkSelectedNames.length === 0) return
     if (!bulkExportDestDir) {
       toast.error(
-        t('bulk.exportNeedFolder', { defaultValue: '请先选择目标文件夹' }),
+        t('bulk.exportNeedFolder'),
       )
       return
     }
@@ -329,7 +328,6 @@ export function useBulkOperations({
       setActionMessage(
         t('bulk.exportProgress', {
           count: bulkSelectedNames.length,
-          defaultValue: `正在导出 ${bulkSelectedNames.length} 个 Skills...`,
         }),
       )
       const result = await invokeTauri<{
@@ -356,7 +354,6 @@ export function useBulkOperations({
           files: result.file_count,
           size: sizeText,
           dir: result.dest_dir,
-          defaultValue: `已导出 ${result.skill_names.length} 个 Skills（${result.file_count} 个文件，${sizeText}）到 ${result.dest_dir}`,
         }),
       )
       if (result.skipped.length > 0) {
@@ -364,7 +361,6 @@ export function useBulkOperations({
           t('bulk.exportSkipped', {
             count: result.skipped.length,
             names: result.skipped.join('、'),
-            defaultValue: `有 ${result.skipped.length} 个技能在母库中不存在，已跳过：${result.skipped.join('、')}`,
           }),
         )
       }
@@ -830,7 +826,6 @@ export function useBulkOperations({
             current: index + 1,
             total: bulkSelectedSkills.length,
             name: skill.name,
-            defaultValue: `正在屏蔽 (${index + 1}/${bulkSelectedSkills.length})：${skill.name}...`,
           }),
         )
         try {
@@ -854,7 +849,6 @@ export function useBulkOperations({
         setSuccessToastMessage(
           t('bulk.ignoreSuccess', {
             count: bulkSelectedSkills.length,
-            defaultValue: `成功屏蔽 ${bulkSelectedSkills.length} 个技能（已保留本地副本并加入屏蔽列表）`,
           }),
         )
       }

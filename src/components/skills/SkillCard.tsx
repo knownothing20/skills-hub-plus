@@ -213,11 +213,13 @@ const SkillCard = ({
                 className={`skill-version-badge${skill.version ? '' : ' is-unversioned'}`}
                 title={
                   skill.version
-                    ? `技能声明的版本号：v${skill.version}`
-                    : '这个技能没有声明版本号（manifest.json 与 SKILL.md frontmatter 里都没有 version）'
+                    ? t('card.versionDeclaredTitle', { version: skill.version })
+                    : t('card.versionMissingTitle')
                 }
                 aria-label={
-                  skill.version ? `版本 v${skill.version}` : '未声明版本号，显示为 v0'
+                  skill.version
+                    ? t('card.versionDeclaredAria', { version: skill.version })
+                    : t('card.versionMissingAria')
                 }
               >
                 v{skill.version ?? '0'}
@@ -228,8 +230,8 @@ const SkillCard = ({
                 <button
                   type="button"
                   className="skill-mirror-stale"
-                  title="母库镜像落后于原件。点一下用原件刷新母库备份"
-                  aria-label="母库镜像落后于原件，点击用原件刷新母库备份"
+                  title={t('card.mirrorStaleTitle')}
+                  aria-label={t('card.mirrorStaleAria')}
                   onClick={(e) => {
                     e.stopPropagation()
                     onRefreshMirror?.(skill.id)
@@ -329,7 +331,7 @@ const SkillCard = ({
             type="button"
             aria-label={centralBadgeLabel}
             title={`${centralBadgeTitle}${
-              hasOwner ? '\n（右键：用原件覆盖母库）' : ''
+              hasOwner ? `\n${t('card.centralMenuHint')}` : ''
             }`}
             onClick={(e) => {
               e.stopPropagation()
@@ -356,8 +358,8 @@ const SkillCard = ({
                 className={`central-alert is-version${
                   versionLabels['central'] === 'A' ? ' is-latest' : ''
                 }`}
-                title={`母库停在版本 ${versionLabels['central']}${
-                  versionLabels['central'] === 'A' ? '（最新）' : ''
+                title={`${t('card.centralVersionTitle', { version: versionLabels['central'] })}${
+                  versionLabels['central'] === 'A' ? t('card.latestSuffix') : ''
                 }`}
               >
                 {versionLabels['central']}
@@ -375,7 +377,7 @@ const SkillCard = ({
               type="button"
               aria-label={t('roleOwnerAt', { tool: ownerTool.label })}
               title={`${t('roleOwnerAt', { tool: ownerTool.label })}${
-                ownerVersionLabel ? ` · 版本 ${ownerVersionLabel}` : ''
+                ownerVersionLabel ? ` · ${t('card.versionLabel', { version: ownerVersionLabel })}` : ''
               }`}
               onClick={(e) => {
                 e.stopPropagation()
@@ -491,7 +493,7 @@ const SkillCard = ({
                       : role === 'link_to_owner' || role === 'link_to_central'
                         ? t('roleLink')
                         : ''
-              const modeLabel = '实体副本 (Copy)'
+              const modeLabel = t('menu.roleCopy')
               const staleInfo = target
                 ? staleBySkillTool?.get(`${skill.name}/${tool.id}`)
                 : undefined
@@ -513,9 +515,9 @@ const SkillCard = ({
                 ? ` · ${t('toolManagement.instanceCoverage', {
                     covered: instanceCount,
                     total: instanceTotal,
-                  })}${signedOutCount > 0 ? `（另有 ${signedOutCount} 个已登出）` : ''}`
+                  })}${signedOutCount > 0 ? t('card.signedOutExtra', { count: signedOutCount }) : ''}`
                 : signedOutCount > 0
-                  ? ` · 另有 ${signedOutCount} 个已登出账号`
+                  ? t('card.signedOutOnly', { count: signedOutCount })
                   : ''
 
               let finalClass: string = syncState
@@ -523,7 +525,10 @@ const SkillCard = ({
               if (synced) {
                 // 原件（主技能）不是「已同步的副本」：它本来就在这儿，绿色只表示就位。
                 finalClass = role === 'owner' ? 'synced is-owner' : 'synced is-copy'
-                stateLabel = role === 'owner' ? '原件（本地源）' : `已同步 · ${modeLabel}`
+                stateLabel =
+                  role === 'owner'
+                    ? t('menu.roleOwner')
+                    : `${t('card.syncedPrefix')}${modeLabel}`
               } else if (syncState === 'failed') {
                 finalClass = 'failed'
                 stateLabel = t('toolManagement.syncFailed')
@@ -532,7 +537,7 @@ const SkillCard = ({
                 stateLabel = t('toolManagement.syncPartialFailed')
               } else {
                 finalClass = 'not-synced'
-                stateLabel = '未安装 (点击同步)'
+                stateLabel = t('card.notInstalledHint')
               }
 
               return (
@@ -552,7 +557,7 @@ const SkillCard = ({
                           ? t('stale.handEditedTitle')
                           : t('stale.conflictTitle')
                       : stateLabel
-                  }${instanceSuffix} (右键更多操作)`}
+                  }${instanceSuffix} ${t('card.rightClickMore')}`}
                   aria-label={`${tool.label}${
                     role !== 'owner' && roleLabel ? ` · ${roleLabel}` : ''
                   } · ${stateLabel}`}
@@ -604,8 +609,10 @@ const SkillCard = ({
                       return (
                         <span
                           className={`version-badge${isLatest ? ' is-latest' : ' is-older'}`}
-                          aria-label={`版本 ${label}`}
-                          title={`这一份是版本 ${label}${isLatest ? '（最新）' : ''}`}
+                          aria-label={t('card.versionBadgeAria', { version: label })}
+                          title={`${t('card.versionBadgeTitle', { version: label })}${
+                            isLatest ? t('card.latestSuffix') : ''
+                          }`}
                         >
                           {label}
                         </span>
@@ -671,10 +678,7 @@ const SkillCard = ({
               !updateable
                 ? t('updateSourceUnavailable')
                 : updateGoesThroughBaseline(skill)
-                  ? t('updateViaBaseline', {
-                      defaultValue:
-                        '更新：以最新版本为准拉齐所有位置（母库也参与比较）',
-                    })
+                  ? t('updateViaBaseline')
                   : t('update')
             }
           ><RefreshCw size={16} /></button>
@@ -683,8 +687,8 @@ const SkillCard = ({
               type="button"
               onClick={() => onIgnore(skill.id)}
               disabled={loading}
-              aria-label={t('ignoreSkill', { defaultValue: '屏蔽' })}
-              title={t('ignoreSkillTooltip', { defaultValue: '屏蔽（解除托管并保留软件副本）' })}
+              aria-label={t('ignoreSkill')}
+              title={t('ignoreSkillTooltip')}
             >
               <ShieldOff size={16} />
             </button>
@@ -716,9 +720,10 @@ const SkillCard = ({
           }}
           onOpenFolder={(path) => {
             openPath(path).catch(() => {
-              toast.error('无法打开目标目录')
+              toast.error(t('openTargetFolderFailed'))
             })
           }}
+          t={t}
         />
       )}
 
@@ -731,6 +736,7 @@ const SkillCard = ({
           }}
           mirrorStale={mirrorStale}
           hasOwner={hasOwner}
+          t={t}
           onOpenFolder={(path) => {
             openPath(path).catch(() => {
               toast.error(t('openMasterFolderFailed'))

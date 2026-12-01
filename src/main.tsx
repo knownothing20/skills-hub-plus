@@ -1,7 +1,7 @@
 import { Component, type ReactNode, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-import './i18n'
+import i18n from './i18n'
 import App from './App.tsx'
 
 class GlobalErrorBoundary extends Component<
@@ -36,10 +36,10 @@ class GlobalErrorBoundary extends Component<
           }}
         >
           <h1 style={{ fontSize: 20, marginBottom: 16 }}>
-            ⚠️ 前端渲染遇到异常（UI Crash）
+            {i18n.t('crash.title')}
           </h1>
           <p style={{ color: '#94a3b8', fontSize: 13, marginBottom: 12 }}>
-            若持续出现此提示，可按 F12 打开开发者工具查看详细日志，或点击下方按钮重新加载。
+            {i18n.t('crash.hint')}
           </p>
           <pre
             style={{
@@ -68,7 +68,7 @@ class GlobalErrorBoundary extends Component<
               fontWeight: 600,
             }}
           >
-            重新加载界面
+            {i18n.t('crash.reload')}
           </button>
         </div>
       )

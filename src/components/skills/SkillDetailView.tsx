@@ -659,10 +659,14 @@ const SkillDetailView = ({
               className={`skill-version-badge${skill.version ? '' : ' is-unversioned'}`}
               title={
                 skill.version
-                  ? `技能声明的版本号：v${skill.version}`
-                  : '这个技能没有声明版本号（manifest.json 与 SKILL.md frontmatter 里都没有 version）'
+                  ? t('card.versionDeclaredTitle', { version: skill.version })
+                  : t('card.versionMissingTitle')
               }
-              aria-label={skill.version ? `版本 v${skill.version}` : '未声明版本号，显示为 v0'}
+              aria-label={
+                skill.version
+                  ? t('card.versionDeclaredAria', { version: skill.version })
+                  : t('card.versionMissingAria')
+              }
             >
               v{skill.version ?? '0'}
             </span>
@@ -689,10 +693,10 @@ const SkillDetailView = ({
                   fontWeight: 500,
                   whiteSpace: 'nowrap',
                 }}
-                title="比对各工具目录时间戳，支持将工具修改反向设为母版"
+                title={t('compare.timestampTitle')}
               >
                 <RefreshCw size={13} />
-                多端对比
+                {t('detailView.compareButton')}
               </button>
               <button
                 type="button"
@@ -712,7 +716,7 @@ const SkillDetailView = ({
                 title={t('detail.ignoreSettings')}
               >
                 <ShieldAlert size={13} style={{ color: 'var(--color-primary, #2563eb)' }} />
-                屏蔽设置
+                {t('detailView.ignoreButton')}
               </button>
             </div>
           </div>
@@ -763,7 +767,9 @@ const SkillDetailView = ({
                     // 2.0.1 起同步只有实体副本一种形态
                     const modeText = role === 'owner' ? t('roleOwner') : t('roleCopy')
                     const modeClass = role === 'owner' ? 'mode-owner' : 'mode-copy'
-                    const pathInfo = target?.target_path ? ` · 路径: ${target.target_path}` : ''
+                    const pathInfo = target?.target_path
+                      ? ` · ${t('detailView.pathLabel')}: ${target.target_path}`
+                      : ''
 
                     return (
                       <span

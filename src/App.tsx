@@ -180,7 +180,7 @@ function App() {
     async (skillId: string) => {
       try {
         await invokeTauri('refresh_skill_mirror', { skillId })
-        toast.success('母库已更新为原件内容')
+        toast.success(t('central.mirrorRefreshed'))
         await loadManagedSkills()
         void refreshStaleMirrors()
         void refreshLibraryHealth()
@@ -188,7 +188,7 @@ function App() {
         // 免得用户再手动点一次（副本侧本来就是自动的）。
         void refreshStaleStatus()
       } catch (err) {
-        toast.error(describeMirrorFailure(err))
+        toast.error(describeMirrorFailure(err, t))
       }
     },
     [invokeTauri, loadManagedSkills, refreshLibraryHealth, refreshStaleMirrors, refreshStaleStatus],
@@ -228,8 +228,6 @@ function App() {
             adopted,
             conflicts,
             unchanged,
-            defaultValue:
-              '已同步 {{adopted}} 个技能；{{conflicts}} 个有冲突需手动指定；{{unchanged}} 个无变化。',
           }),
         )
       } else if (adopted > 0) {
@@ -237,14 +235,12 @@ function App() {
           t('status.syncAllDone', {
             adopted,
             unchanged,
-            defaultValue: '已同步 {{adopted}} 个技能，{{unchanged}} 个无变化。',
           }),
         )
       } else {
         setSuccessToastMessage(
           t('status.syncAllNothing', {
             count: unchanged,
-            defaultValue: '全部 {{count}} 个技能都已是同一版本，无需同步。',
           }),
         )
       }
@@ -1511,8 +1507,8 @@ function App() {
                 type="button"
                 className="filter-refresh-btn"
                 onClick={() => void refreshAll()}
-                title="刷新列表和状态（F5）"
-                aria-label="刷新"
+                title={t('filter.refreshTitle')}
+                aria-label={t('filter.refresh')}
               >
                 <RefreshCw size={13} />
               </button>
@@ -1520,9 +1516,13 @@ function App() {
             ) : null}
             {onlyProblemFilter ? (
               <div className="problem-filter-banner">
-                <span>只显示有问题的技能（{onlyProblemFilter.size} 个）</span>
+                <span>
+                  {t('problemFilter.onlyProblems', {
+                    count: onlyProblemFilter.size,
+                  })}
+                </span>
                 <button type="button" onClick={clearProblemFilter}>
-                  显示全部
+                  {t('problemFilter.showAll')}
                 </button>
               </div>
             ) : null}
@@ -1658,7 +1658,7 @@ function App() {
                     onClick={handleOpenBulkIgnore}
                     disabled={loading || bulkSelectedIds.length === 0}
                   >
-                    {t('bulk.ignore', { defaultValue: '屏蔽' })}
+                    {t('bulk.ignore')}
                   </button>
                   <button
                     className="btn btn-secondary"
@@ -1666,10 +1666,9 @@ function App() {
                     onClick={handleOpenBulkExport}
                     disabled={loading || bulkSelectedIds.length === 0}
                     title={t('bulk.exportHint', {
-                      defaultValue: '把这批技能复制成一个可以带到其他电脑的文件夹',
                     })}
                   >
-                    {t('bulk.export', { defaultValue: '导出' })}
+                    {t('bulk.export')}
                   </button>
                   <button
                     className="btn btn-danger"
@@ -1914,7 +1913,6 @@ function App() {
           pendingToolToggle
             ? (toolLabelById[pendingToolToggle.toolId] ??
               t(`tools.${pendingToolToggle.toolId}`, {
-                defaultValue: pendingToolToggle.toolId,
               }))
             : ''
         }

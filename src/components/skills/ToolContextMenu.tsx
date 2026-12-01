@@ -1,4 +1,5 @@
 import { Box, Crown, Trash2, FolderOpen } from 'lucide-react'
+import type { TFunction } from 'i18next'
 import FloatingMenu, { MenuItem } from './FloatingMenu'
 import ToolIcon from './ToolIcon'
 import type { ManagedSkill, ToolOption } from './types'
@@ -24,6 +25,7 @@ type ToolContextMenuProps = {
   onUnsync: (skill: ManagedSkill, toolId: string) => void
   onPromoteToOwner?: (skill: ManagedSkill, toolId: string, instance?: string) => void
   onOpenFolder?: (path: string) => void
+  t: TFunction
 }
 
 export default function ToolContextMenu({
@@ -33,6 +35,7 @@ export default function ToolContextMenu({
   onUnsync,
   onPromoteToOwner,
   onOpenFolder,
+  t,
 }: ToolContextMenuProps) {
   const { tool, skill, synced, isOwner, instance, targetPath, x, y } = state
 
@@ -45,7 +48,11 @@ export default function ToolContextMenu({
           <div
             className={`tool-context-badge ${synced ? (isOwner ? 'owner' : 'copy') : 'none'}`}
           >
-            {synced ? (isOwner ? '原件（本地源）' : '已同步 · 实体副本') : '未同步'}
+            {synced
+              ? isOwner
+                ? t('menu.roleOwner')
+                : t('menu.roleCopy')
+              : t('menu.roleNone')}
           </div>
         </div>
       </div>
@@ -56,8 +63,8 @@ export default function ToolContextMenu({
       {!synced && (
         <MenuItem
           icon={<Box size={14} className="icon-copy" />}
-          title="同步为 实体副本 (Copy)"
-          hint="独立文件目录，配置互不干扰"
+          title={t('menu.syncAsCopy')}
+          hint={t('menu.syncAsCopyHint')}
           onClick={() => {
             onClose()
             onSync(skill, tool.id)
@@ -69,7 +76,7 @@ export default function ToolContextMenu({
       {synced && !isOwner && (
         <MenuItem
           icon={<Trash2 size={14} />}
-          title="取消同步 (移除该软件技能)"
+          title={t('menu.unsync')}
           danger
           onClick={() => {
             onClose()
@@ -85,15 +92,15 @@ export default function ToolContextMenu({
           {isOwner ? (
             <MenuItem
               icon={<Crown size={14} />}
-              title="当前为主 skill"
-              hint="原件就在这个目录，其它软件都以它为准"
+              title={t('menu.isPrimary')}
+              hint={t('menu.isPrimaryHint')}
               disabled
             />
           ) : (
             <MenuItem
               icon={<Crown size={14} />}
-              title="设为主 skill"
-              hint="直接以这个实体副本为原件，文件不动"
+              title={t('menu.setPrimary')}
+              hint={t('menu.setPrimaryHint')}
               onClick={() => {
                 onClose()
                 onPromoteToOwner(skill, tool.id, instance)
@@ -109,7 +116,7 @@ export default function ToolContextMenu({
           <div className="tool-context-divider" />
           <MenuItem
             icon={<FolderOpen size={14} />}
-            title="在资源管理器中打开"
+            title={t('menu.openInExplorer')}
             hint={
               <span className="path-preview" title={targetPath}>
                 {targetPath}

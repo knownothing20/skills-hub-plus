@@ -63,11 +63,15 @@ describe('FilterBar — 同步全部按钮', () => {
     expect(html).toMatch(/filter-sync-all-btn[^>]*disabled/)
   })
 
-  it('工具栏文案说明母库也参与比较（避免误解为「只同步副本」）', () => {
+  it('工具栏文案走 i18n 键，不再硬编码中文', () => {
     const html = renderToStaticMarkup(
       <FilterBar {...baseProps} onSyncAll={() => {}} />,
     )
 
-    expect(html).toContain('母库也参与比较')
+    // 文案落在 filter.syncAllTitle / filter.syncAll 两个键上：
+    // 中文与英文都在 locale 里，组件里不该再出现裸中文。
+    expect(html).toContain('title="filter.syncAllTitle"')
+    expect(html).toContain('aria-label="filter.syncAll"')
+    expect(html).not.toMatch(/母库也参与比较/)
   })
 })

@@ -1,4 +1,5 @@
 import { AlertTriangle, FolderOpen, RefreshCw } from 'lucide-react'
+import type { TFunction } from 'i18next'
 import FloatingMenu, { MenuItem } from './FloatingMenu'
 import type { ManagedSkill } from './types'
 
@@ -24,6 +25,7 @@ type CentralContextMenuProps = {
   mirrorStale?: boolean
   /** 是否具备「原件」可比对象（source_type=local 且有 source_ref） */
   hasOwner: boolean
+  t: TFunction
 }
 
 export default function CentralContextMenu({
@@ -33,6 +35,7 @@ export default function CentralContextMenu({
   onOpenFolder,
   mirrorStale,
   hasOwner,
+  t,
 }: CentralContextMenuProps) {
   const { skill, x, y } = state
 
@@ -40,9 +43,9 @@ export default function CentralContextMenu({
     <FloatingMenu x={x} y={y} name="central" estimatedHeight={220} onClose={onClose}>
       <div className="tool-context-header">
         <div className="tool-context-header-info">
-          <div className="tool-context-title">母库镜像</div>
+          <div className="tool-context-title">{t('central.mirror')}</div>
           <div className={`tool-context-badge ${mirrorStale ? 'copy' : 'owner'}`}>
-            {mirrorStale ? '落后于原件' : '与原件一致'}
+            {mirrorStale ? t('central.mirrorStale') : t('central.mirrorFresh')}
           </div>
         </div>
       </div>
@@ -57,11 +60,11 @@ export default function CentralContextMenu({
             <RefreshCw size={14} className="icon-copy" />
           )
         }
-        title="用原件覆盖母库"
+        title={t('central.overwriteTitle')}
         hint={
           hasOwner
-            ? '整目录替换为原件内容，local/ 等私有内容会被保留'
-            : '没有登记原件目录，无法覆盖'
+            ? t('central.overwriteHint')
+            : t('central.overwriteNoOwner')
         }
         disabled={!hasOwner}
         onClick={() => {
@@ -74,7 +77,7 @@ export default function CentralContextMenu({
 
       <MenuItem
         icon={<FolderOpen size={14} />}
-        title="打开母库文件夹"
+        title={t('central.openFolderTitle')}
         hint={
           <span className="path-preview" title={skill.central_path}>
             {skill.central_path}

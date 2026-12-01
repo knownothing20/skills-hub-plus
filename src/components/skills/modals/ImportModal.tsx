@@ -147,13 +147,12 @@ const ImportModal = ({
                           color: 'var(--text-muted)',
                         }}
                         title={t('discoveryScan.ignoreTitle', {
-                          defaultValue: '屏蔽此技能（保留在软件自带自用，后续不再扫描识别）',
                         })}
                         onClick={() => onIgnoreGroup(group.name)}
                         disabled={loading}
                       >
                         <ShieldOff size={13} />
-                        <span>{t('discoveryScan.ignoreAction', { defaultValue: '屏蔽' })}</span>
+                        <span>{t('discoveryScan.ignoreAction')}</span>
                       </button>
                     )}
                   </div>

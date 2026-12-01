@@ -38,23 +38,29 @@ const ToggleToolConfirmModal = ({
         <div className="modal-header">
           <div className="modal-title">
             {isUnsync
-              ? (t('toolToggle.confirmUnsyncTitle', { defaultValue: '确认取消同步' }))
-              : (t('toolToggle.confirmSyncTitle', { defaultValue: '确认同步技能' }))}
+              ? t('toolToggle.confirmUnsyncTitle')
+              : t('toolToggle.confirmSyncTitle')}
           </div>
         </div>
         <div className="modal-body" style={{ lineHeight: '1.6', fontSize: '14px', color: 'var(--text-secondary)' }}>
           {isUnsync ? (
             <div>
-              确定要将技能 <strong style={{ color: 'var(--text-primary)' }}>{skillName}</strong> 从{' '}
-              <strong style={{ color: 'var(--text-primary)' }}>{toolLabel}</strong> 中取消同步吗？
+              {t('toolToggle.unsyncBodyPrefix')}
+              <strong style={{ color: 'var(--text-primary)' }}>{skillName}</strong>
+              {t('toolToggle.unsyncBodyMiddle')}
+              <strong style={{ color: 'var(--text-primary)' }}>{toolLabel}</strong>
+              {t('toolToggle.unsyncBodySuffix')}
               <div style={{ marginTop: '8px', fontSize: '13px', color: 'var(--text-tertiary)' }}>
-                取消后该软件将不再加载此技能。
+                {t('toolToggle.unsyncHint')}
               </div>
             </div>
           ) : (
             <div>
-              确定要将技能 <strong style={{ color: 'var(--text-primary)' }}>{skillName}</strong> 同步安装到{' '}
-              <strong style={{ color: 'var(--text-primary)' }}>{toolLabel}</strong> 吗？
+              {t('toolToggle.syncBodyPrefix')}
+              <strong style={{ color: 'var(--text-primary)' }}>{skillName}</strong>
+              {t('toolToggle.syncBodyMiddle')}
+              <strong style={{ color: 'var(--text-primary)' }}>{toolLabel}</strong>
+              {t('toolToggle.syncBodySuffix')}
             </div>
           )}
         </div>
@@ -72,8 +78,8 @@ const ToggleToolConfirmModal = ({
             disabled={loading}
           >
             {isUnsync
-              ? (t('toolToggle.confirmUnsyncAction', { defaultValue: '取消同步' }))
-              : (t('toolToggle.confirmSyncAction', { defaultValue: '立即同步' }))}
+              ? t('toolToggle.confirmUnsyncAction')
+              : t('toolToggle.confirmSyncAction')}
           </button>
         </div>
       </div>

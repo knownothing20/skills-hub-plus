@@ -72,7 +72,7 @@ const BulkDeleteModal = ({
                 onClick={onIgnore}
                 disabled={loading}
               >
-                <span>{t('bulk.ignore', { defaultValue: '批量屏蔽' })}</span>
+                <span>{t('bulk.ignore')}</span>
               </button>
             )}
             <button

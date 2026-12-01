@@ -88,10 +88,10 @@ const Sidebar = ({
         className={activeView === 'library' ? 'active' : ''}
         type="button"
         onClick={() => onViewChange('library')}
-        title={collapsed ? t('centralLibrary', { defaultValue: '母库' }) : undefined}
+        title={collapsed ? t('centralLibrary') : undefined}
       >
         <Library size={18} />
-        <span>{t('centralLibrary', { defaultValue: '母库' })}</span>
+        <span>{t('centralLibrary')}</span>
       </button>
       <button
         className={activeView === 'explore' ? 'active' : ''}

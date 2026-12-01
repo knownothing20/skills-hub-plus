@@ -5,6 +5,9 @@
  * 读协议。这里只覆盖 refresh_skill_mirror 自己的错误码，其余原样透出，避免
  * 吞掉未知错误的关键信息。
  */
+import type { TFunction } from 'i18next'
+
+/** 没有 t（例如单元测试）时的中文兜底；界面上一律走 mirrorErrors.* 键 */
 const MIRROR_ERRORS: Record<string, string> = {
   SKILL_NOT_FOUND: '找不到这条技能记录，请刷新列表后重试。',
   NO_SOURCE: '这条技能没有登记原件目录，无法用原件覆盖母库。',
@@ -14,13 +17,17 @@ const MIRROR_ERRORS: Record<string, string> = {
   UNSAFE_TARGET: '母库路径不在技能库根目录下，出于安全考虑已拒绝覆盖。',
 }
 
-export function describeMirrorFailure(err: unknown): string {
+export function describeMirrorFailure(err: unknown, t?: TFunction): string {
   const raw = err instanceof Error ? err.message : String(err)
   const [code, ...rest] = raw.split('|')
   const detail = rest.join('|').trim()
-  const friendly = MIRROR_ERRORS[code]
+  const translated = t ? t(`mirrorErrors.${code}`, { defaultValue: '' }) : ''
+  const friendly = translated || MIRROR_ERRORS[code]
   if (!friendly) {
-    return `更新母库失败: ${raw}`
+    return t ? t('mirrorErrors.unknown', { raw }) : `更新母库失败: ${raw}`
   }
-  return detail ? `${friendly}（${detail}）` : friendly
+  if (!detail) return friendly
+  return t
+    ? t('mirrorErrors.withDetail', { message: friendly, detail })
+    : `${friendly}（${detail}）`
 }

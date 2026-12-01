@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import Markdown from 'react-markdown'
 import { ChevronRight, File, Folder, RefreshCw } from 'lucide-react'
 import { invokeTauri } from '../../hooks/useTauriInvoke'
@@ -45,6 +46,7 @@ function splitFrontmatter(text: string): { meta: string; body: string } {
 }
 
 export default function CentralLibraryView({ onOpenFolder }: Props) {
+  const { t } = useTranslation()
   const [skills, setSkills] = useState<CentralSkillSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -208,7 +210,7 @@ export default function CentralLibraryView({ onOpenFolder }: Props) {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px', minWidth: 0 }}>
-          <span style={{ fontSize: '15px', fontWeight: 500 }}>母库</span>
+          <span style={{ fontSize: '15px', fontWeight: 500 }}>{t('central.title')}</span>
           <span
             style={{
               fontSize: '11px',
@@ -223,14 +225,14 @@ export default function CentralLibraryView({ onOpenFolder }: Props) {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '0 0 auto' }}>
           <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-            {skills.length} 个技能 · {formatSize(totalSize)}
+            {t('central.skillCount', { count: skills.length, size: formatSize(totalSize) })}
           </span>
           <button
             type="button"
             className="btn btn-secondary"
             style={{ fontSize: '11px', padding: '4px 10px', height: 'auto' }}
             onClick={() => void loadSkills()}
-            title="重新读取母库"
+            title={t('central.reloadTitle')}
           >
             <RefreshCw size={12} />
           </button>
@@ -243,7 +245,7 @@ export default function CentralLibraryView({ onOpenFolder }: Props) {
               if (dir) onOpenFolder(dir.replace(/[\\/][^\\/]+$/, ''))
             }}
           >
-            在文件夹中打开
+            {t('central.openInFolder')}
           </button>
         </div>
       </div>
@@ -269,7 +271,7 @@ export default function CentralLibraryView({ onOpenFolder }: Props) {
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索技能…"
+              placeholder={t('central.searchPlaceholder')}
               style={{
                 width: '100%',
                 fontSize: '12px',
@@ -284,7 +286,7 @@ export default function CentralLibraryView({ onOpenFolder }: Props) {
           <div style={{ flex: 1, overflowY: 'auto', padding: '0 6px 8px' }}>
             {loading && (
               <div style={{ fontSize: '12px', color: 'var(--text-tertiary)', padding: '10px' }}>
-                正在读取母库…
+                {t('central.loading')}
               </div>
             )}
             {!loading &&
@@ -312,7 +314,7 @@ export default function CentralLibraryView({ onOpenFolder }: Props) {
                       {skill.name}
                     </div>
                     <div style={{ fontSize: '10px', color: 'var(--text-tertiary)', marginTop: '2px' }}>
-                      {skill.file_count} 文件 · {formatSize(skill.size_bytes)}
+                      {t('central.fileMeta', { count: skill.file_count, size: formatSize(skill.size_bytes) })}
                     </div>
                   </button>
                 )
@@ -333,12 +335,12 @@ export default function CentralLibraryView({ onOpenFolder }: Props) {
           }}
         >
           <div style={{ padding: '9px 10px', fontSize: '11px', color: 'var(--text-tertiary)' }}>
-            {selected ?? '选择一个技能'}
+            {selected ?? t('central.pickFile')}
           </div>
           <div style={{ flex: 1, overflowY: 'auto', padding: '0 4px 8px' }}>
             {selected && tree.length === 0 && (
               <div style={{ fontSize: '11px', color: 'var(--text-tertiary)', padding: '6px 8px' }}>
-                空目录
+                {t('central.emptyDir')}
               </div>
             )}
             {renderNodes(tree, 0)}
@@ -368,10 +370,10 @@ export default function CentralLibraryView({ onOpenFolder }: Props) {
                 textAlign: 'center',
               }}
             >
-              从左侧选一个文件查看内容
+              {t('central.pickFileHint')}
               <br />
               <span style={{ fontSize: '11px' }}>
-                这里只读；要改内容请改原件或对应工具里的副本
+                {t('central.readOnlyHint')}
               </span>
             </div>
           )}
@@ -392,7 +394,7 @@ export default function CentralLibraryView({ onOpenFolder }: Props) {
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {activeFile}
                 </span>
-                <span>{fileLoading ? '读取中…' : ''}</span>
+                <span>{fileLoading ? t('central.reading') : ''}</span>
               </div>
               <div style={{ flex: 1, overflowY: 'auto', padding: '14px 18px' }}>
                 {fileError && (
@@ -451,7 +453,7 @@ export default function CentralLibraryView({ onOpenFolder }: Props) {
       </div>
 
       <div style={{ paddingTop: '10px', fontSize: '10px', color: 'var(--text-tertiary)' }}>
-        母库是各工具的镜像汇总，这里是只读视图。当前目录：{current?.path ?? '—'}
+        {t('central.footer', { path: current?.path ?? t('central.noPath') })}
       </div>
     </div>
   )

@@ -168,7 +168,7 @@ export function useToolSync({
         if (raw.startsWith('TARGET_EXISTS|')) {
           const targetPath = raw.split('|')[1] ?? ''
           const shouldOverwrite = window.confirm(
-            `检测到该工具目录下已存在「${skill.name}」：\n${targetPath}\n\n是否由 Skills Hub 接管并建立同步（原文件夹将安全移入废纸篓备份）？`,
+            t('toolSync.targetExistsConfirm', { name: skill.name, path: targetPath }),
           )
           if (shouldOverwrite) {
             try {
@@ -306,12 +306,12 @@ export function useToolSync({
             instance: instance ?? null,
           })
           await loadManagedSkills()
-          toast.success('已设为主 skill', {
-            description: '该目录现在是原件，其它软件以它为准',
+          toast.success(t('toolSync.promotedTitle'), {
+            description: t('toolSync.promotedDesc'),
             duration: 4000,
           })
         } catch (err) {
-          toast.error('设为主 skill 失败', {
+          toast.error(t('toolSync.promoteFailed'), {
             description: String(err).slice(0, 200),
             duration: 6000,
           })
@@ -321,7 +321,7 @@ export function useToolSync({
         }
       })()
     },
-    [invokeTauri, loadManagedSkills, setLoading, setLoadingStartAt],
+    [invokeTauri, loadManagedSkills, setLoading, setLoadingStartAt, t],
   )
 
   const handleConfirmToolToggle = useCallback(() => {

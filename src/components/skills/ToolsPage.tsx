@@ -364,10 +364,12 @@ const ToolsPage = ({
                 // 用它做 key 比拼 label+path 更能对齐同一条目标记录。
                 const instanceKey = instance.instance || instance.label
                 const hint = [
-                  `目录：${instance.label}`,
-                  accountName && accountName !== instance.label ? `账号：${accountName}` : '',
-                  userId ? `ID：${userId}` : '',
-                  signedIn ? '状态：已登录' : '状态：未登录（仍占用目录、仍接收同步）',
+                  t('toolsPage.dirLabel', { name: instance.label }),
+                  accountName && accountName !== instance.label
+                    ? t('toolsPage.accountLabel', { name: accountName })
+                    : '',
+                  userId ? `ID: ${userId}` : '',
+                  signedIn ? t('toolsPage.signedInStatus') : t('toolsPage.signedOutStatus'),
                   instance.path,
                 ]
                   .filter(Boolean)
@@ -383,7 +385,7 @@ const ToolsPage = ({
                     <span className="tool-card-instance-label">
                       {accountName}
                       {!signedIn ? (
-                        <span className="tool-card-instance-signed-out">未登录</span>
+                        <span className="tool-card-instance-signed-out">{t('toolsPage.notSignedIn')}</span>
                       ) : null}
                     </span>
                     <span className="tool-card-instance-meta">

@@ -99,8 +99,8 @@ const FilterBar = ({
             type="button"
             className="filter-refresh-btn"
             onClick={() => onRefresh()}
-            title="刷新列表和状态（F5）"
-            aria-label="刷新"
+            title={t('filter.refreshTitle')}
+            aria-label={t('filter.refresh')}
           >
             <RefreshCw size={13} />
           </button>
@@ -111,8 +111,8 @@ const FilterBar = ({
             className={`filter-refresh-btn filter-sync-all-btn${syncAllBusy ? ' is-busy' : ''}`}
             onClick={() => onSyncAll()}
             disabled={syncAllBusy}
-            title="以最新版本为准，把所有技能在各软件间拉齐（母库也参与比较）"
-            aria-label="同步全部"
+            title={t('filter.syncAllTitle')}
+            aria-label={t('filter.syncAll')}
           >
             <Merge size={13} />
           </button>

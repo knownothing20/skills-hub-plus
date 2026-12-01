@@ -1,17 +1,28 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useSkillLifecycle, runUpdateForSkill, updateGoesThroughBaseline } from './useSkillLifecycle'
 import type { ManagedSkill } from '../components/skills/types'
+import { resources } from '../i18n/resources'
 
 const invokeMock = vi.fn()
 vi.mock('./useTauriInvoke', () => ({
   invokeTauri: (...args: unknown[]) => invokeMock(...args),
 }))
 
-// 只做插值的假 t：真实 i18n 在测试里没必要跑一遍
+// 从真实的 zh 文案里取值再做插值：既跑真实 i18n 的键，又不用起整个 i18n 实例。
+// 组件里已不再写 defaultValue 中文兜底，所以这里必须查表，否则拿到的是键名。
+const lookupZh = (key: string): string | undefined => {
+  let node: unknown = resources.zh.translation
+  for (const part of key.split('.')) {
+    if (!node || typeof node !== 'object') return undefined
+    node = (node as Record<string, unknown>)[part]
+  }
+  return typeof node === 'string' ? node : undefined
+}
+
 const t = ((key: string, vars?: Record<string, unknown>) => {
   const opts = (vars ?? {}) as Record<string, unknown>
-  const fallback = (opts.defaultValue as string | undefined) ?? key
-  return fallback.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(opts[name] ?? ''))
+  const template = lookupZh(key) ?? key
+  return template.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(opts[name] ?? ''))
 }) as unknown as Parameters<typeof runUpdateForSkill>[1]
 
 const makeSkill = (over: Partial<ManagedSkill> = {}): ManagedSkill =>

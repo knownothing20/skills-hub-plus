@@ -214,7 +214,7 @@ const SkillIgnoreModal = ({
                     {t('detail.ignoreFolderListTitle')}
                   </div>
                   <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                    点击卡片即可快速添加/取消屏蔽
+                    {t('ignoreModal.quickHint')}
                   </div>
                 </div>
 
@@ -278,10 +278,10 @@ const SkillIgnoreModal = ({
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                   <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-text-primary)' }}>
-                    已生效屏蔽规则 ({rules.length})
+                    {t('ignoreModal.activeRules', { count: rules.length })}
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                    上面勾选的项与自定义规则已在此实时汇总
+                    {t('ignoreModal.rulesSummaryHint')}
                   </div>
                 </div>
 
@@ -297,7 +297,7 @@ const SkillIgnoreModal = ({
                         handleAddCustomRule()
                       }
                     }}
-                    placeholder="输入自定义规则，例如 *.key, .env*，回车添加"
+                    placeholder={t('placeholders.ignoreRule')}
                     style={{ flex: 1, height: '36px', fontSize: '12px' }}
                   />
                   <button
@@ -344,8 +344,8 @@ const SkillIgnoreModal = ({
                             alignItems: 'center',
                             color: '#ef4444',
                           }}
-                          title={`移除规则 ${rule}`}
-                          aria-label={`Remove rule ${rule}`}
+                          title={t('ignoreModal.removeRule', { rule })}
+                          aria-label={t('ignoreModal.removeRule', { rule })}
                         >
                           <X size={12} />
                         </button>
@@ -354,7 +354,7 @@ const SkillIgnoreModal = ({
                   </div>
                 ) : (
                   <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', padding: '10px', background: 'var(--color-bg-secondary, rgba(0,0,0,0.02))', borderRadius: '4px' }}>
-                    暂无屏蔽规则，你可以直接在上方点击文件夹卡片进行勾选，或者在此输入通配规则。
+                    {t('ignoreModal.emptyRules')}
                   </div>
                 )}
               </div>

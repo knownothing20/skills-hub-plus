@@ -137,7 +137,9 @@ describe('SkillCard tool target description', () => {
   it('calls the owning tool the local source instead of a symlink', () => {
     const markup = renderCard(ownerCopySkill, [codex])
 
-    expect(markup).toContain('原件（本地源）')
+    // 文案走 menu.roleOwner（原件（本地源） / Original (local source)），
+    // 组件里不再硬编码中文，所以这里断言键名。
+    expect(markup).toContain('menu.roleOwner')
     expect(markup).not.toContain('is-symlink')
     expect(markup).toContain('is-owner')
   })

@@ -54,40 +54,32 @@ export async function runUpdateForSkill(
       return outcome.updated.length === 0
         ? t('status.syncAlreadyLatest', {
             name: skill.name,
-            defaultValue: '{{name}} 已是最新，无需覆盖其它位置。',
           })
         : t('status.syncAdoptedFrom', {
             name: skill.name,
             from: outcome.from,
             count: outcome.updated.length,
-            defaultValue: '{{name}} 已按最新版本（{{from}}）同步 {{count}} 处。',
           })
     case 'initialized':
       return t('status.syncInitialized', {
         name: skill.name,
         from: outcome.from,
-        defaultValue: '{{name}} 已建立基线（取自 {{from}}）。',
       })
     case 'no_change':
       return t('status.syncAlreadyLatest', {
         name: skill.name,
-        defaultValue: '{{name}} 已是最新，无需覆盖其它位置。',
       })
     case 'rollback':
       // 命中历史版本，被判定为回滚而不是新编辑；后端按设计不扩散。
       return t('status.syncRollbackBlocked', {
         name: skill.name,
         from: outcome.from,
-        defaultValue:
-          '{{name}} 的 {{from}} 回到了历史版本，已判为回滚，没有扩散。',
       })
     case 'conflict':
       throw new Error(
         t('errors.syncConflict', {
           name: skill.name,
           candidates: outcome.candidates.join(' / '),
-          defaultValue:
-            '{{name}} 有 {{candidates}} 各改各的，无法自动判断哪个最新。请在命令行用 skills-hub-cli adopt {{name}} --from <位置> 指定。',
         }),
       )
     case 'too_many_files':
@@ -95,8 +87,6 @@ export async function runUpdateForSkill(
         t('errors.syncTooManyFiles', {
           name: skill.name,
           count: outcome.count,
-          defaultValue:
-            '{{name}} 有 {{count}} 个文件，超过自动同步上限，已跳过以免误覆盖。',
         }),
       )
   }

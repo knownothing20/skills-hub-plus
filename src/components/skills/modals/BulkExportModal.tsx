@@ -44,13 +44,10 @@ const BulkExportModal = ({
             <Package size={20} style={{ color: '#2563eb' }} />
             {t('bulk.exportTitle', {
               count: skillNames.length,
-              defaultValue: `导出 ${skillNames.length} 个 Skills 到其他电脑`,
             })}
           </div>
           <div className="delete-desc">
             {t('bulk.exportBody', {
-              defaultValue:
-                '把选中的技能复制到一个独立文件夹。把这个文件夹复制到其他电脑，配合 Skills Hub 程序即可直接使用，无需重新配置。',
             })}
           </div>
           <div className="bulk-delete-list">
@@ -86,7 +83,7 @@ const BulkExportModal = ({
               }}
             >
               {destDir ||
-                t('bulk.exportNoFolder', { defaultValue: '尚未选择目标文件夹' })}
+                t('bulk.exportNoFolder')}
             </div>
             <button
               className="btn btn-secondary"
@@ -95,7 +92,7 @@ const BulkExportModal = ({
               disabled={loading}
               style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
             >
-              {t('bulk.exportPickFolder', { defaultValue: '选择文件夹' })}
+              {t('bulk.exportPickFolder')}
             </button>
           </div>
 
@@ -118,18 +115,13 @@ const BulkExportModal = ({
             <span style={{ fontSize: '13px', lineHeight: 1.55 }}>
               <strong style={{ display: 'block', fontWeight: 500 }}>
                 {t('bulk.exportIncludeExe', {
-                  defaultValue: '同时复制程序本体（skills-hub.exe）',
                 })}
               </strong>
               <span style={{ color: '#6b7280', fontSize: '12px' }}>
                 {includeExe
                   ? t('bulk.exportIncludeExeHint', {
-                      defaultValue:
-                        '目标电脑解压即用：双击 exe 运行，母库自动指向包内的 skills 目录，不需要额外配置。',
                     })
                   : t('bulk.exportNoExeHint', {
-                      defaultValue:
-                        '只复制技能文件夹，目标电脑需要已经装好 Skills Hub 程序。',
                     })}
               </span>
             </span>
@@ -139,13 +131,10 @@ const BulkExportModal = ({
             <ul>
               <li>
                 {t('bulk.exportWarningReadOnly', {
-                  defaultValue: '只读导出：本机的母库和各软件中的技能不会被修改或删除',
                 })}
               </li>
               <li>
                 {t('bulk.exportWarningLayout', {
-                  defaultValue:
-                    '包内结构为 skills/<技能名>/，与母库一致，可直接作为另一台电脑的母库',
                 })}
               </li>
             </ul>
@@ -170,7 +159,7 @@ const BulkExportModal = ({
             disabled={!canConfirm}
           >
             <Package size={15} />
-            <span>{t('bulk.exportConfirm', { defaultValue: '开始导出' })}</span>
+            <span>{t('bulk.exportConfirm')}</span>
           </button>
         </div>
       </div>
