@@ -933,6 +933,8 @@ export default {
     scanLocalTitle: '扫描本机其他 AI 工具的技能目录，看看有没有可以导入的（只读，不会改动那些软件）',
     scanLocal: '扫描本机技能',
     scanLocalBusy: '正在扫描本机技能…',
+    scanLocalProgress: '正在扫描工具目录 {{done}}/{{total}}…',
+    scanLocalHashing: '正在比对技能指纹 {{done}}/{{total}}…',
   },
   scanLocal: {
     none: '没有发现未托管的技能',

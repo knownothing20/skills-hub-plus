@@ -119,4 +119,26 @@ describe('FilterBar — 扫描本机技能按钮', () => {
     expect(html).toContain('title="filter.scanLocalBusy"')
     expect(html).not.toContain('title="filter.scanLocalTitle"')
   })
+
+  it('有进度时把提示细化成带数字的文案', () => {
+    const scanning = renderToStaticMarkup(
+      <FilterBar
+        {...baseProps}
+        onScanLocal={() => {}}
+        scanLocalBusy
+        scanProgress={{ stage: 'scanning', done: 12, total: 55 }}
+      />,
+    )
+    expect(scanning).toContain('title="filter.scanLocalProgress"')
+
+    const hashing = renderToStaticMarkup(
+      <FilterBar
+        {...baseProps}
+        onScanLocal={() => {}}
+        scanLocalBusy
+        scanProgress={{ stage: 'hashing', done: 3, total: 40 }}
+      />,
+    )
+    expect(hashing).toContain('title="filter.scanLocalHashing"')
+  })
 })

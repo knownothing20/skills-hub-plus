@@ -986,6 +986,8 @@ export default {
       'Scan the skill folders of other AI tools on this machine for importable skills (read-only, nothing in those tools is modified)',
     scanLocal: 'Scan local skills',
     scanLocalBusy: 'Scanning local skills…',
+    scanLocalProgress: 'Scanning tool folders {{done}}/{{total}}…',
+    scanLocalHashing: 'Fingerprinting skills {{done}}/{{total}}…',
   },
   scanLocal: {
     none: 'No unmanaged skills found',

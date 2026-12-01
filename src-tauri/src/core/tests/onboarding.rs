@@ -114,12 +114,58 @@ fn skips_disabled_scan_directory() {
         None,
         None,
         &disabled,
+        None,
     )
     .unwrap();
 
     assert_eq!(plan.total_tools_scanned, 1);
     assert_eq!(plan.total_skills_found, 1);
     assert_eq!(plan.groups[0].name, "codex-skill");
+}
+
+#[test]
+fn reports_progress_for_both_stages() {
+    // 前端靠这两个阶段分别显示「正在扫描 N/M」和「正在比对 N/M」。
+    // 少报一个阶段，用户就会觉得后半段卡死了。
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join(".cursor/skills/one")).unwrap();
+    fs::write(home.path().join(".cursor/skills/one/SKILL.md"), "# One").unwrap();
+    fs::create_dir_all(home.path().join(".codex/skills/two")).unwrap();
+    fs::write(home.path().join(".codex/skills/two/SKILL.md"), "# Two").unwrap();
+
+    let seen = std::cell::RefCell::new(Vec::new());
+    let report = |p: super::OnboardingScanProgress| seen.borrow_mut().push(p);
+
+    let plan = super::build_onboarding_plan_with_claude_dir(
+        home.path(),
+        &home.path().join(".claude"),
+        None,
+        None,
+        None,
+        &HashSet::new(),
+        Some(&report),
+    )
+    .unwrap();
+    assert_eq!(plan.total_skills_found, 2);
+
+    let seen = seen.into_inner();
+    let scanning: Vec<_> = seen.iter().filter(|p| p.stage == "scanning").collect();
+    let hashing: Vec<_> = seen.iter().filter(|p| p.stage == "hashing").collect();
+
+    assert!(!scanning.is_empty(), "扫描阶段必须有进度");
+    assert!(!hashing.is_empty(), "指纹阶段必须有进度");
+
+    // 扫描阶段的分母是全部适配器，且最终要走到 100%
+    let total = scanning[0].total;
+    assert!(total > 0);
+    assert_eq!(scanning.last().unwrap().done, total);
+
+    // 指纹阶段的分母是发现的技能数，done 从 0 递增到 total
+    assert_eq!(hashing[0].total, 2);
+    assert_eq!(hashing[0].done, 0);
+    assert_eq!(hashing.last().unwrap().done, 1);
+    // 扫描阶段的 skills_found 会随发现增长，最终等于总数
+    assert_eq!(scanning.last().unwrap().skills_found, 2);
 }
 
 #[test]

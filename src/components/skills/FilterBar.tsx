@@ -24,6 +24,8 @@ type FilterBarProps = {
   /** 主动扫描本机其它 AI 工具的技能目录；缺省时不显示按钮 */
   onScanLocal?: () => void
   scanLocalBusy?: boolean
+  /** 扫描进度，用于把「正在扫描…」细化成「正在扫描 12/55…」 */
+  scanProgress?: { stage: 'scanning' | 'hashing'; done: number; total: number } | null
   onSortChange: (value: 'updated' | 'name') => void
   onSearchChange: (value: string) => void
   onScopeFilterChange: (value: 'all' | 'global' | 'project') => void
@@ -56,6 +58,7 @@ const FilterBar = ({
   syncAllBusy,
   onScanLocal,
   scanLocalBusy,
+  scanProgress,
   onSortChange,
   onSearchChange,
   onScopeFilterChange,
@@ -95,6 +98,23 @@ const FilterBar = ({
     return () => document.removeEventListener('mousedown', handlePointerDown)
   }, [tagMenuOpen])
 
+  // 扫描中把悬浮提示细化为带进度的文案：只有转圈没有数字，用户会以为卡死了。
+  const scanLocalLabel = (() => {
+    if (!scanLocalBusy) return t('filter.scanLocalTitle')
+    if (scanProgress && scanProgress.total > 0) {
+      return scanProgress.stage === 'hashing'
+        ? t('filter.scanLocalHashing', {
+            done: scanProgress.done,
+            total: scanProgress.total,
+          })
+        : t('filter.scanLocalProgress', {
+            done: scanProgress.done,
+            total: scanProgress.total,
+          })
+    }
+    return t('filter.scanLocalBusy')
+  })()
+
   return (
     <div className="filter-bar">
       <div className="filter-title">
@@ -128,8 +148,8 @@ const FilterBar = ({
             className={`filter-refresh-btn filter-scan-local-btn${scanLocalBusy ? ' is-busy' : ''}`}
             onClick={() => onScanLocal()}
             disabled={scanLocalBusy}
-            title={scanLocalBusy ? t('filter.scanLocalBusy') : t('filter.scanLocalTitle')}
-            aria-label={scanLocalBusy ? t('filter.scanLocalBusy') : t('filter.scanLocal')}
+            title={scanLocalLabel}
+            aria-label={scanLocalBusy ? scanLocalLabel : t('filter.scanLocal')}
           >
             <Radar size={13} />
           </button>

@@ -783,6 +783,7 @@ function App() {
     handleReviewImport,
     handleScanLocal,
     scanning: scanLocalBusy,
+    scanProgress: scanLocalProgress,
     handleCloseImport,
     handleImport,
   } = useImportPlan({
@@ -1534,6 +1535,7 @@ function App() {
               syncAllBusy={syncAllBusy}
               onScanLocal={() => void handleScanLocal()}
               scanLocalBusy={scanLocalBusy}
+              scanProgress={scanLocalProgress}
               sortBy={sortBy}
               searchQuery={searchQuery}
               scopeFilter={scopeFilter}

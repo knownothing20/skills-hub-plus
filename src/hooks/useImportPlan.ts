@@ -1,7 +1,16 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { invokeTauri } from './useTauriInvoke'
+import { listen } from '@tauri-apps/api/event'
+import { isTauri, invokeTauri } from './useTauriInvoke'
 import type { OnboardingPlan, ToolOption } from '../components/skills/types'
+
+/** 后端 `onboarding-scan-progress` 事件的载荷 */
+export interface OnboardingScanProgress {
+  stage: 'scanning' | 'hashing'
+  done: number
+  total: number
+  skills_found: number
+}
 
 export interface UseImportPlanProps {
   loading: boolean
@@ -43,6 +52,25 @@ export function useImportPlan({
   // 扫描自己的忙碌态。不能复用全局 loading —— 那会弹出「正在安装技能…」遮罩，
   // 而扫描是只读的，一个字节都不会写，用安装文案骗人。
   const [scanning, setScanning] = useState(false)
+  const [scanProgress, setScanProgress] = useState<OnboardingScanProgress | null>(null)
+
+  // 扫描要遍历 55 个工具目录再逐个算指纹，几秒钟里只有转圈太闷，
+  // 所以订阅后端的分阶段进度，显示「正在扫描 12/55」。
+  useEffect(() => {
+    if (!isTauri) return
+    let unlisten: (() => void) | undefined
+    let cancelled = false
+    void listen<OnboardingScanProgress>('onboarding-scan-progress', (event) => {
+      if (!cancelled) setScanProgress(event.payload)
+    }).then((fn) => {
+      if (cancelled) fn()
+      else unlisten = fn
+    })
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [])
 
   const loadPlan = useCallback(
     async (showLoading = true) => {
@@ -124,6 +152,7 @@ export function useImportPlan({
   const handleScanLocal = useCallback(async () => {
     if (scanning) return
     setScanning(true)
+    setScanProgress(null)
     try {
       // showLoading=false：扫描走按钮上的转圈，不占用安装遮罩
       const result = await loadPlan(false)
@@ -135,6 +164,7 @@ export function useImportPlan({
       setShowImportModal(true)
     } finally {
       setScanning(false)
+      setScanProgress(null)
     }
   }, [loadPlan, scanning, setSuccessToastMessage, t])
 
@@ -328,6 +358,7 @@ export function useImportPlan({
     showImportModal,
     setShowImportModal,
     scanning,
+    scanProgress,
     loadPlan,
     reloadPlanQuietly,
     handleToggleGroup,

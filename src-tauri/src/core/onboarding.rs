@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use tauri::Emitter;
 
 use super::central_repo::resolve_central_repo_path;
 use super::content_hash::hash_dir;
@@ -63,6 +64,24 @@ pub struct OnboardingPlan {
     pub groups: Vec<OnboardingGroup>,
 }
 
+/// 扫描进度，推给前端显示「正在扫描 12/55」这类提示。
+///
+/// 扫描分两段，必须分开报：先逐个工具目录探测（scanning，便宜，一次 stat），
+/// 再对发现的每个技能算整目录 SHA256 指纹（hashing，真正耗时的地方）。
+/// 只报工具数会让用户以为后半段卡死了。
+#[derive(Clone, Debug, Serialize)]
+pub struct OnboardingScanProgress {
+    /// `scanning`（探测工具目录）或 `hashing`（算技能指纹）
+    pub stage: String,
+    pub done: usize,
+    pub total: usize,
+    /// 已经发现的技能数，扫描阶段也会增长
+    pub skills_found: usize,
+}
+
+/// 前端监听的事件名
+pub const ONBOARDING_SCAN_PROGRESS_EVENT: &str = "onboarding-scan-progress";
+
 pub fn build_onboarding_plan<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     store: &SkillStore,
@@ -97,6 +116,12 @@ pub fn build_onboarding_plan<R: tauri::Runtime>(
         .map(|s| s.name)
         .collect::<HashSet<_>>();
 
+    // 扫描可能持续几秒（55 个工具目录 + 每个技能的整目录 SHA256），
+    // 期间前端只有按钮转圈。把进度事件推出去，用户才知道不是卡死了。
+    let report_progress = |p: OnboardingScanProgress| {
+        let _ = app.emit(ONBOARDING_SCAN_PROGRESS_EVENT, p);
+    };
+
     let mut plan = build_onboarding_plan_with_claude_dir(
         &home,
         &claude_config_dir,
@@ -104,6 +129,7 @@ pub fn build_onboarding_plan<R: tauri::Runtime>(
         Some(&managed_targets),
         Some(&existing_names),
         &disabled_source_keys,
+        Some(&report_progress),
     )?;
 
     // 关键过滤：凡是在中心库已经托管的 Skill，或被用户屏蔽忽略的 Skill，绝不再作为未托管技能
@@ -384,6 +410,7 @@ fn build_onboarding_plan_in_home(
         exclude_managed_targets,
         None,
         &HashSet::new(),
+        None,
     )
 }
 
@@ -394,13 +421,25 @@ pub(crate) fn build_onboarding_plan_with_claude_dir(
     exclude_managed_targets: Option<&std::collections::HashSet<String>>,
     exclude_managed_skill_names: Option<&std::collections::HashSet<String>>,
     disabled_source_keys: &HashSet<String>,
+    progress: Option<&dyn Fn(OnboardingScanProgress)>,
 ) -> Result<OnboardingPlan> {
     let adapters = default_tool_adapters();
+    let total_adapters = adapters.len();
     let mut all_detected: Vec<DetectedSkill> = Vec::new();
     let mut scanned = 0usize;
     let mut scanned_claude = false;
 
-    for adapter in &adapters {
+    for (index, adapter) in adapters.iter().enumerate() {
+        // 每个适配器都报一次进度，包括没装而跳过的——否则分母不动，
+        // 用户看到的就是「一直停在 3/55」。
+        if let Some(report) = progress {
+            report(OnboardingScanProgress {
+                stage: "scanning".to_string(),
+                done: index,
+                total: total_adapters,
+                skills_found: all_detected.len(),
+            });
+        }
         let detect_path = resolve_detect_path_in_home(adapter, home)
             .unwrap_or_else(|_| home.join(adapter.relative_detect_dir));
         if !detect_path.exists() {
@@ -424,8 +463,26 @@ pub(crate) fn build_onboarding_plan_with_claude_dir(
         ));
     }
 
+    if let Some(report) = progress {
+        report(OnboardingScanProgress {
+            stage: "scanning".to_string(),
+            done: total_adapters,
+            total: total_adapters,
+            skills_found: all_detected.len(),
+        });
+    }
+
+    let hash_total = all_detected.len();
     let mut grouped: HashMap<String, Vec<OnboardingVariant>> = HashMap::new();
-    for skill in all_detected.iter() {
+    for (index, skill) in all_detected.iter().enumerate() {
+        if let Some(report) = progress {
+            report(OnboardingScanProgress {
+                stage: "hashing".to_string(),
+                done: index,
+                total: hash_total,
+                skills_found: hash_total,
+            });
+        }
         let fingerprint = hash_dir(&skill.path).ok();
         let entry = grouped.entry(skill.name.clone()).or_default();
         entry.push(OnboardingVariant {
