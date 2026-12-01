@@ -321,17 +321,24 @@ pub fn get_managed_skills_impl_with_icon_budget(
                 })
                 .collect();
 
-            // 有基线历史 → 用历史（最贴近「内容被检测到变更」的时刻）。
-            // 没有历史 → 用母库文件的最新 mtime（真实内容写入时间）。
+            // 取「基线历史最晚时刻」与「母库文件最新 mtime」中较新的一个。
+            //
+            // 基线历史（skill_baseline_history）只记录**本应用自己**检测到的变更。
+            // 用外部工具改母库——sync.py 推送、git pull、手动拷贝覆盖——基线不会动，
+            // 只认历史就会把刚更新的技能一直显示成几天前（2026-12 小红书误判）。
+            // 文件 mtime 更晚说明内容确实在盘上变了，以它为准并把 edited 置真。
+            //
+            // 没有历史 → 直接用文件 mtime（真实内容写入时间）。
             // 两者都取不到 → 退回入库时间，至少不是错的时间。
             //
             // 为什么不退回 `updated_at`：那 17 个零历史技能里，`updated_at`
             // 大多是同一次批量迁移留下的 11-11 08:14，不代表内容变更；而它们的
             // 文件 mtime 才是真的（13 个与 updated_at 秒级一致，其余更晚）。
+            let mtime = dir_latest_mtime_ms(std::path::Path::new(&skill.central_path));
             let (content_changed_at, content_edited) = match change_map.get(&skill.id) {
-                Some((latest, edited)) => (*latest, *edited),
+                Some((latest, edited)) if *latest >= mtime => (*latest, *edited),
+                Some(_) => (mtime, true),
                 None => {
-                    let mtime = dir_latest_mtime_ms(std::path::Path::new(&skill.central_path));
                     if mtime > 0 {
                         // 文件比入库晚超过 1 分钟，才算「装进来之后被改过」
                         (mtime, mtime > skill.created_at + 60_000)

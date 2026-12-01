@@ -82,7 +82,13 @@ export function useSkillFilters({
       if (sortBy === 'name') {
         return a.name.localeCompare(b.name)
       }
-      return (b.updated_at ?? 0) - (a.updated_at ?? 0)
+      // 「最近更新」按内容变更时间排，和卡片上显示的那个时间是同一个值。
+      // 用 updated_at 会变成「按元数据操作时间排」：改个标签就跳到最前，
+      // 而真正换了内容（sync.py 推送、git pull）却不挪位置。
+      return (
+        (b.content_changed_at ?? b.updated_at ?? 0) -
+        (a.content_changed_at ?? a.updated_at ?? 0)
+      )
     })
     return sorted
   }, [

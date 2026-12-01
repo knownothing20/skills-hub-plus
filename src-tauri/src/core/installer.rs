@@ -2145,22 +2145,31 @@ fn repo_cache_key(clone_url: &str, branch: Option<&str>, subpath: Option<&str>) 
 }
 
 /// Backfill description for skills from SKILL.md.
+///
+/// 不只看「为空 / YAML 块标量占位」：描述也可能被外部工具改掉（sync.py 推送、
+/// git pull、手动拷贝覆盖）。那种情况下库里的描述和 SKILL.md 早已不一致，
+/// 而旧逻辑只在「空或占位」时才回填，于是界面永远显示旧文案（2026-12 小红书）。
+/// 改成「解析出来的和库里不同就更新」，让库跟着 SKILL.md 走。
 pub fn backfill_skill_descriptions(store: &SkillStore) {
     let skills = match store.list_skills() {
         Ok(s) => s,
         Err(_) => return,
     };
     for skill in skills {
-        let is_stale = match skill.description.as_deref() {
-            None => true,
-            Some(d) => d == ">-" || d == "|" || d == ">" || d == "|-" || d.trim().is_empty(),
-        };
-        if !is_stale {
-            continue;
-        }
         let central = std::path::Path::new(&skill.central_path);
         let skill_md = central.join("SKILL.md");
-        if let Some((_, Some(desc))) = parse_skill_md(&skill_md) {
+        let Some((_, Some(desc))) = parse_skill_md(&skill_md) else {
+            continue;
+        };
+        let desc = desc.trim().to_string();
+        if desc.is_empty() {
+            continue;
+        }
+        let needs_update = match skill.description.as_deref() {
+            None => true,
+            Some(current) => current.trim() != desc.as_str(),
+        };
+        if needs_update {
             let _ = store.update_skill_description(&skill.id, Some(&desc));
         }
     }
