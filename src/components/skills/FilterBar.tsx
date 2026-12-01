@@ -23,6 +23,7 @@ type FilterBarProps = {
   syncAllBusy?: boolean
   /** 主动扫描本机其它 AI 工具的技能目录；缺省时不显示按钮 */
   onScanLocal?: () => void
+  scanLocalBusy?: boolean
   onSortChange: (value: 'updated' | 'name') => void
   onSearchChange: (value: string) => void
   onScopeFilterChange: (value: 'all' | 'global' | 'project') => void
@@ -54,6 +55,7 @@ const FilterBar = ({
   onSyncAll,
   syncAllBusy,
   onScanLocal,
+  scanLocalBusy,
   onSortChange,
   onSearchChange,
   onScopeFilterChange,
@@ -123,8 +125,9 @@ const FilterBar = ({
         {onScanLocal ? (
           <button
             type="button"
-            className="filter-refresh-btn filter-scan-local-btn"
+            className={`filter-refresh-btn filter-scan-local-btn${scanLocalBusy ? ' is-busy' : ''}`}
             onClick={() => onScanLocal()}
+            disabled={scanLocalBusy}
             title={t('filter.scanLocalTitle')}
             aria-label={t('filter.scanLocal')}
           >

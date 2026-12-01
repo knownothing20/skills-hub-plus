@@ -100,4 +100,14 @@ describe('FilterBar — 扫描本机技能按钮', () => {
     expect(html).toContain('title="filter.scanLocalTitle"')
     expect(html).toContain('aria-label="filter.scanLocal"')
   })
+
+  it('扫描中禁用并带 is-busy，防止重复触发', () => {
+    const html = renderToStaticMarkup(
+      <FilterBar {...baseProps} onScanLocal={() => {}} scanLocalBusy />,
+    )
+
+    expect(html).toContain('filter-scan-local-btn')
+    expect(html).toContain('is-busy')
+    expect(html).toMatch(/filter-scan-local-btn[^>]*disabled/)
+  })
 })

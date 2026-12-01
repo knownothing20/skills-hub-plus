@@ -40,6 +40,9 @@ export function useImportPlan({
   const [selected, setSelected] = useState<Record<string, boolean>>({})
   const [variantChoice, setVariantChoice] = useState<Record<string, string>>({})
   const [showImportModal, setShowImportModal] = useState(false)
+  // 扫描自己的忙碌态。不能复用全局 loading —— 那会弹出「正在安装技能…」遮罩，
+  // 而扫描是只读的，一个字节都不会写，用安装文案骗人。
+  const [scanning, setScanning] = useState(false)
 
   const loadPlan = useCallback(
     async (showLoading = true) => {
@@ -119,14 +122,21 @@ export function useImportPlan({
    * 否则点完按钮毫无动静，看起来像坏了。
    */
   const handleScanLocal = useCallback(async () => {
-    const result = await loadPlan()
-    if (!result) return
-    if (result.groups.length === 0) {
-      setSuccessToastMessage(t('scanLocal.none'))
-      return
+    if (scanning) return
+    setScanning(true)
+    try {
+      // showLoading=false：扫描走按钮上的转圈，不占用安装遮罩
+      const result = await loadPlan(false)
+      if (!result) return
+      if (result.groups.length === 0) {
+        setSuccessToastMessage(t('scanLocal.none'))
+        return
+      }
+      setShowImportModal(true)
+    } finally {
+      setScanning(false)
     }
-    setShowImportModal(true)
-  }, [loadPlan, setSuccessToastMessage, t])
+  }, [loadPlan, scanning, setSuccessToastMessage, t])
 
   const handleIgnoreGroup = useCallback(
     async (groupName: string) => {
@@ -317,6 +327,7 @@ export function useImportPlan({
     setVariantChoice,
     showImportModal,
     setShowImportModal,
+    scanning,
     loadPlan,
     reloadPlanQuietly,
     handleToggleGroup,
