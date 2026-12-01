@@ -930,6 +930,11 @@ export default {
     refresh: '刷新',
     syncAllTitle: '以最新版本为准，把所有技能在各软件间拉齐（母库也参与比较）',
     syncAll: '同步全部',
+    scanLocalTitle: '扫描本机其他 AI 工具的技能目录，看看有没有可以导入的（只读，不会改动那些软件）',
+    scanLocal: '扫描本机技能',
+  },
+  scanLocal: {
+    none: '没有发现未托管的技能',
   },
   card: {
     mirrorStaleTitle: '母库镜像落后于原件。点一下用原件刷新母库备份',

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { isTauri, invokeTauri } from './useTauriInvoke'
+import { invokeTauri } from './useTauriInvoke'
 import type { OnboardingPlan, ToolOption } from '../components/skills/types'
 
 export interface UseImportPlanProps {
@@ -78,15 +78,11 @@ export function useImportPlan({
 
   const reloadPlanQuietly = useCallback(() => loadPlan(false), [loadPlan])
 
-  useEffect(() => {
-    if (isTauri) {
-      // 延迟到完全空闲时在后台检查新发现技能，让首屏渲染获得全部 CPU 资源
-      const timer = setTimeout(() => {
-        void loadPlan(false)
-      }, 4000)
-      return () => clearTimeout(timer)
-    }
-  }, [loadPlan])
+  // 启动时不再自动扫描本机其它 AI 工具的技能目录。
+  // 这里原本有个 setTimeout(..., 4000) 在每次启动时无条件扫一遍：会遍历 55 个
+  // 工具适配器的探测路径，对命中的每个技能目录整目录算 SHA256 指纹。扫描是只读的
+  // （不写任何其它软件目录），但纯属开机 IO 开销且用户完全无感知，所以改成只在
+  // 用户主动点「扫描本机技能」时才执行。
 
   const handleToggleGroup = useCallback((groupName: string, checked: boolean) => {
     setSelected((prev) => ({
@@ -116,6 +112,21 @@ export function useImportPlan({
   const handleCloseImport = useCallback(() => {
     if (!loading) setShowImportModal(false)
   }, [loading])
+
+  /**
+   * 用户主动触发的本机扫描（工具栏按钮）。
+   * 扫到未托管技能就直接打开导入弹窗；一个都没扫到也要给个明确反馈，
+   * 否则点完按钮毫无动静，看起来像坏了。
+   */
+  const handleScanLocal = useCallback(async () => {
+    const result = await loadPlan()
+    if (!result) return
+    if (result.groups.length === 0) {
+      setSuccessToastMessage(t('scanLocal.none'))
+      return
+    }
+    setShowImportModal(true)
+  }, [loadPlan, setSuccessToastMessage, t])
 
   const handleIgnoreGroup = useCallback(
     async (groupName: string) => {
@@ -312,6 +323,7 @@ export function useImportPlan({
     handleSelectVariant,
     handleIgnoreGroup,
     handleReviewImport,
+    handleScanLocal,
     handleCloseImport,
     handleImport,
   }

@@ -75,3 +75,29 @@ describe('FilterBar — 同步全部按钮', () => {
     expect(html).not.toMatch(/母库也参与比较/)
   })
 })
+
+describe('FilterBar — 扫描本机技能按钮', () => {
+  it('给了 onScanLocal 才渲染，用 Radar 图标与刷新/同步区分', () => {
+    const html = renderToStaticMarkup(
+      <FilterBar {...baseProps} onRefresh={() => {}} onScanLocal={() => {}} />,
+    )
+
+    expect(html).toContain('filter-scan-local-btn')
+    expect(html).toContain('lucide-radar')
+    // 三个按钮并存，谁也没顶掉谁
+    expect(html).toContain('lucide-refresh-cw')
+  })
+
+  it('没给 onScanLocal 就不渲染', () => {
+    const html = renderToStaticMarkup(<FilterBar {...baseProps} onRefresh={() => {}} />)
+
+    expect(html).not.toContain('filter-scan-local-btn')
+  })
+
+  it('文案走 filter.scanLocalTitle / filter.scanLocal 键', () => {
+    const html = renderToStaticMarkup(<FilterBar {...baseProps} onScanLocal={() => {}} />)
+
+    expect(html).toContain('title="filter.scanLocalTitle"')
+    expect(html).toContain('aria-label="filter.scanLocal"')
+  })
+})

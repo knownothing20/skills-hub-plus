@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpDown, Check, CheckSquare, ChevronDown, LayoutGrid, Layers, List, Merge, RefreshCw, Search, Tags } from 'lucide-react'
+import { ArrowUpDown, Check, CheckSquare, ChevronDown, LayoutGrid, Layers, List, Merge, Radar, RefreshCw, Search, Tags } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import type { TagWithCountDto, ToolOptionWithCount } from './types'
 
@@ -21,6 +21,8 @@ type FilterBarProps = {
   /** 全库跑一次「以最新为准」的对等同步；缺省时不显示按钮 */
   onSyncAll?: () => void
   syncAllBusy?: boolean
+  /** 主动扫描本机其它 AI 工具的技能目录；缺省时不显示按钮 */
+  onScanLocal?: () => void
   onSortChange: (value: 'updated' | 'name') => void
   onSearchChange: (value: string) => void
   onScopeFilterChange: (value: 'all' | 'global' | 'project') => void
@@ -51,6 +53,7 @@ const FilterBar = ({
   onRefresh,
   onSyncAll,
   syncAllBusy,
+  onScanLocal,
   onSortChange,
   onSearchChange,
   onScopeFilterChange,
@@ -115,6 +118,17 @@ const FilterBar = ({
             aria-label={t('filter.syncAll')}
           >
             <Merge size={13} />
+          </button>
+        ) : null}
+        {onScanLocal ? (
+          <button
+            type="button"
+            className="filter-refresh-btn filter-scan-local-btn"
+            onClick={() => onScanLocal()}
+            title={t('filter.scanLocalTitle')}
+            aria-label={t('filter.scanLocal')}
+          >
+            <Radar size={13} />
           </button>
         ) : null}
       </div>

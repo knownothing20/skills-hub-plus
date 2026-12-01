@@ -781,6 +781,7 @@ function App() {
     handleSelectVariant,
     handleIgnoreGroup,
     handleReviewImport,
+    handleScanLocal,
     handleCloseImport,
     handleImport,
   } = useImportPlan({
@@ -1530,6 +1531,7 @@ function App() {
               onRefresh={refreshAll}
               onSyncAll={handleSyncAll}
               syncAllBusy={syncAllBusy}
+              onScanLocal={() => void handleScanLocal()}
               sortBy={sortBy}
               searchQuery={searchQuery}
               scopeFilter={scopeFilter}

@@ -982,6 +982,12 @@ export default {
     syncAllTitle:
       'Align every skill across all tools to the newest version (the central library takes part too)',
     syncAll: 'Sync all',
+    scanLocalTitle:
+      'Scan the skill folders of other AI tools on this machine for importable skills (read-only, nothing in those tools is modified)',
+    scanLocal: 'Scan local skills',
+  },
+  scanLocal: {
+    none: 'No unmanaged skills found',
   },
   card: {
     mirrorStaleTitle:
