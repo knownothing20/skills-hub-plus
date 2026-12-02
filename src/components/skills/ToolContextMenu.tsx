@@ -1,6 +1,7 @@
-import { Box, Crown, Trash2, FolderOpen } from 'lucide-react'
+import { Box, Copy, Crown, Trash2, FolderOpen } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import FloatingMenu, { MenuItem } from './FloatingMenu'
+import { copyPathToClipboard } from './clipboardPath'
 import ToolIcon from './ToolIcon'
 import type { ManagedSkill, ToolOption } from './types'
 
@@ -110,13 +111,31 @@ export default function ToolContextMenu({
         </>
       )}
 
-      {/* 打开目标目录 */}
-      {targetPath && onOpenFolder && (
+      {/* 打开目标目录 / 复制路径 */}
+      {targetPath && (
         <>
           <div className="tool-context-divider" />
+          {onOpenFolder && (
+            <MenuItem
+              icon={<FolderOpen size={14} />}
+              title={t('menu.openInExplorer')}
+              hint={
+                <span className="path-preview" title={targetPath}>
+                  {targetPath}
+                </span>
+              }
+              onClick={() => {
+                onClose()
+                onOpenFolder(targetPath)
+              }}
+            />
+          )}
+          {/* 复制路径与「打开」并列：有时候用户要的不是打开窗口，而是把路径
+              粘到 IDE / 终端 / 对话里。只给「打开」等于逼他先开资源管理器
+              再从地址栏抄一遍。 */}
           <MenuItem
-            icon={<FolderOpen size={14} />}
-            title={t('menu.openInExplorer')}
+            icon={<Copy size={14} />}
+            title={t('menu.copyPath')}
             hint={
               <span className="path-preview" title={targetPath}>
                 {targetPath}
@@ -124,7 +143,7 @@ export default function ToolContextMenu({
             }
             onClick={() => {
               onClose()
-              onOpenFolder(targetPath)
+              copyPathToClipboard(targetPath, t)
             }}
           />
         </>

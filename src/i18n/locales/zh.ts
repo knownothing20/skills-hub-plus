@@ -975,6 +975,7 @@ export default {
     overwriteHint: '整目录替换为原件内容，local/ 等私有内容会被保留',
     overwriteNoOwner: '没有登记原件目录，无法覆盖',
     openFolderTitle: '打开母库文件夹',
+    copyPathTitle: '复制母库路径',
     reloadTitle: '重新读取母库',
     searchPlaceholder: '搜索技能…',
     mirrorRefreshed: '母库已更新为原件内容',
@@ -1040,6 +1041,9 @@ export default {
     setPrimary: '设为主 skill',
     setPrimaryHint: '直接以这个实体副本为原件，文件不动',
     openInExplorer: '在资源管理器中打开',
+    copyPath: '复制路径',
+    pathCopied: '路径已复制到剪贴板',
+    copyPathFailed: '复制路径失败，请手动选中地址复制',
   },
   toolsPage: {
     notSignedIn: '未登录',

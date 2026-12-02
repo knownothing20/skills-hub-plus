@@ -1031,6 +1031,7 @@ export default {
       'Replaces the whole folder with the original; private content such as local/ is preserved',
     overwriteNoOwner: 'No original folder registered — cannot overwrite',
     openFolderTitle: 'Open the central library folder',
+    copyPathTitle: 'Copy central library path',
     reloadTitle: 'Reload the central library',
     searchPlaceholder: 'Search skills…',
     mirrorRefreshed: 'The central library now matches the original',
@@ -1102,6 +1103,9 @@ export default {
     setPrimary: 'Set as primary skill',
     setPrimaryHint: 'Treat this physical copy as the original; files stay put',
     openInExplorer: 'Open in File Explorer',
+    copyPath: 'Copy path',
+    pathCopied: 'Path copied to clipboard',
+    copyPathFailed: 'Could not copy the path — select it and copy manually',
   },
   toolsPage: {
     notSignedIn: 'Not signed in',

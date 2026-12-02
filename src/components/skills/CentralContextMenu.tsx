@@ -1,6 +1,7 @@
-import { AlertTriangle, FolderOpen, RefreshCw } from 'lucide-react'
+import { AlertTriangle, Copy, FolderOpen, RefreshCw } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import FloatingMenu, { MenuItem } from './FloatingMenu'
+import { copyPathToClipboard } from './clipboardPath'
 import type { ManagedSkill } from './types'
 
 /**
@@ -86,6 +87,22 @@ export default function CentralContextMenu({
         onClick={() => {
           onClose()
           if (skill.central_path) onOpenFolder(skill.central_path)
+        }}
+      />
+
+      {/* 和「打开」并列：有时候要的是路径本身（贴进 IDE / 终端 / 对话），
+          开一个资源管理器窗口反而多余。 */}
+      <MenuItem
+        icon={<Copy size={14} />}
+        title={t('central.copyPathTitle')}
+        hint={
+          <span className="path-preview" title={skill.central_path}>
+            {skill.central_path}
+          </span>
+        }
+        onClick={() => {
+          onClose()
+          if (skill.central_path) void copyPathToClipboard(skill.central_path, t)
         }}
       />
     </FloatingMenu>
