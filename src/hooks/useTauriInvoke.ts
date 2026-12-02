@@ -33,6 +33,22 @@ export async function invokeTauri<T>(
 }
 
 /**
+ * 在系统文件管理器里打开一个目录。
+ *
+ * 不用 `@tauri-apps/plugin-opener` 的 `openPath`：那个命令要过 ACL，而
+ * `allow-open-path` 一授权就带出 glob scope 限制，没配路径条目时任何路径
+ * 都不放行，配就得把整个家目录开出去。实机报错是
+ * `Command plugin:opener|open_path not allowed by ACL`，前端又把它吞成
+ * 一个不起眼的 toast，看起来像按钮坏了。改走应用自己的命令绕开这层。
+ */
+export async function openFolder(path: string): Promise<void> {
+  if (!isTauri) {
+    throw new Error('Tauri API is not available')
+  }
+  await invokeTauri<void>('open_in_explorer', { path })
+}
+
+/**
  * Translates a raw backend error string into a user-facing,
  * locale-aware message.  Recognises the pipe-delimited error
  * protocol used by `commands/mod.rs` (e.g. `TARGET_EXISTS|…`).

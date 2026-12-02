@@ -6,6 +6,7 @@ pub mod library_commands;
 pub mod lock_commands;
 pub mod migration_commands;
 pub mod onboarding_commands;
+pub mod open_commands;
 pub mod peer_commands;
 pub mod setting_commands;
 pub mod shared_commands;
@@ -30,6 +31,8 @@ pub use lock_commands::*;
 pub use migration_commands::*;
 #[allow(unused_imports)]
 pub use onboarding_commands::*;
+#[allow(unused_imports)]
+pub use open_commands::*;
 #[allow(unused_imports)]
 pub use peer_commands::*;
 #[allow(unused_imports)]

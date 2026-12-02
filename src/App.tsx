@@ -13,6 +13,7 @@ import { Toaster, toast } from 'sonner'
 import {
   isTauri,
   invokeTauri,
+  openFolder,
   useFormatErrorMessage,
   useShowActionErrors,
   useFormatRelative,
@@ -23,7 +24,6 @@ import { useAppSettings } from './hooks/useAppSettings'
 import ExplorePage from './components/skills/ExplorePage'
 import FilterBar from './components/skills/FilterBar'
 import SkillDetailView from './components/skills/SkillDetailView'
-import { openPath } from '@tauri-apps/plugin-opener'
 import { listen } from '@tauri-apps/api/event'
 import CentralLibraryView from './components/skills/CentralLibraryView'
 import { describeMirrorFailure } from './components/skills/mirrorErrors'
@@ -1378,7 +1378,7 @@ function App() {
 
         <main className="skills-main">
         {activeView === 'library' ? (
-          <CentralLibraryView onOpenFolder={(path) => { void openPath(path) }} />
+          <CentralLibraryView onOpenFolder={(path) => { void openFolder(path) }} />
         ) : activeView === 'detail' && detailSkill ? (
           <SkillDetailView
             skill={detailSkill}

@@ -804,3 +804,38 @@ fn auto_reconcile_registers_skill_once_per_account() {
         "已登记且 ok 的目标不应重复计数"
     );
 }
+
+#[test]
+fn open_target_is_the_directory_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let skill_dir = dir.path().join("omnibridge");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+
+    assert_eq!(
+        open_commands::resolve_open_target(&skill_dir),
+        skill_dir,
+        "目录原样返回，不能再往上跳一层（否则点 omnibridge 会落到 skills 根）"
+    );
+}
+
+#[test]
+fn open_target_for_a_file_falls_back_to_its_parent() {
+    // 界面所有入口传的都是目录，但兜底逻辑得对：万一传进来 SKILL.md，
+    // 打开它所在的技能目录，比静默失败或者让 Word 弹出来强。
+    let dir = tempfile::tempdir().unwrap();
+    let skill_dir = dir.path().join("demo");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    let file = skill_dir.join("SKILL.md");
+    std::fs::write(&file, "# demo\n").unwrap();
+
+    assert_eq!(open_commands::resolve_open_target(&file), skill_dir);
+}
+
+#[test]
+fn open_target_keeps_a_path_that_does_not_exist_yet() {
+    // 目录不存在时也要原样返回：调用方会先 create_dir_all 再交给资源管理器。
+    // 这里若擅自往上跳一层，就会在错误的位置建目录。
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("not-created-yet");
+    assert_eq!(open_commands::resolve_open_target(&missing), missing);
+}

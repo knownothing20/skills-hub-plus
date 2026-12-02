@@ -1,6 +1,6 @@
 import { memo, useState } from 'react'
 import { Copy, RefreshCw, Tag, Trash2, Box, ShieldOff, Crown, Share2, AlertTriangle, FilePlus2, Pencil } from 'lucide-react'
-import { openPath } from '@tauri-apps/plugin-opener'
+import { openFolder } from '../../hooks/useTauriInvoke'
 import type { TFunction } from 'i18next'
 import { toast } from 'sonner'
 import { getToolSyncState, isActiveSkillTarget } from './skillSyncStatus'
@@ -336,7 +336,7 @@ const SkillCard = ({
             onClick={(e) => {
               e.stopPropagation()
               if (skill.central_path) {
-                openPath(skill.central_path).catch(() => {
+                openFolder(skill.central_path).catch(() => {
                   toast.error(t('openMasterFolderFailed'))
                 })
               }
@@ -719,7 +719,7 @@ const SkillCard = ({
             onPromoteToolToOwner?.(s, tId, inst)
           }}
           onOpenFolder={(path) => {
-            openPath(path).catch(() => {
+            openFolder(path).catch(() => {
               toast.error(t('openTargetFolderFailed'))
             })
           }}
@@ -738,7 +738,7 @@ const SkillCard = ({
           hasOwner={hasOwner}
           t={t}
           onOpenFolder={(path) => {
-            openPath(path).catch(() => {
+            openFolder(path).catch(() => {
               toast.error(t('openMasterFolderFailed'))
             })
           }}

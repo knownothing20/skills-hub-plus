@@ -16,7 +16,7 @@ import {
   Box,
   ExternalLink,
 } from 'lucide-react'
-import { openPath } from '@tauri-apps/plugin-opener'
+import { openFolder } from '../../hooks/useTauriInvoke'
 import { isActiveSkillTarget } from './skillSyncStatus'
 import { resolveDisplayTime } from '../../hooks/skillTimestamp'
 import { roleOfTarget } from './skillOwner'
@@ -741,7 +741,7 @@ const SkillDetailView = ({
               title={centralBadgeTitle}
               onClick={() => {
                 if (skill.central_path) {
-                  openPath(skill.central_path).catch(() => {
+                  openFolder(skill.central_path).catch(() => {
                     toast.error(t('openMasterFolderFailed'))
                   })
                 }

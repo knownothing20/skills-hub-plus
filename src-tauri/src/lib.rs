@@ -107,20 +107,11 @@ fn show_or_create_main_window<R: tauri::Runtime>(
 }
 
 fn open_folder_in_explorer(path: &std::path::Path) {
-    if !path.exists() {
-        let _ = std::fs::create_dir_all(path);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(path).spawn();
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    // 托盘「打开母库」与界面上的「在资源管理器中打开」共用同一套实现，
+    // 别再各写一份——两边平台分支一旦不同步，就会出现「菜单能开、托盘打不开」。
+    // 托盘里拿不到用户可见的报错位置，失败只记日志。
+    if let Err(err) = commands::open_commands::open_path_native(path) {
+        log::warn!("failed to open folder {}: {err:#}", path.display());
     }
 }
 
@@ -523,6 +514,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             touch_activity,
+            commands::open_in_explorer,
             commands::get_peer_standings,
             commands::get_peer_version_map,
             commands::reconcile_skill_now,

@@ -16,10 +16,10 @@ import {
   ShieldCheck,
   EyeOff,
 } from 'lucide-react'
-import { openPath, openUrl } from '@tauri-apps/plugin-opener'
+import { openUrl } from '@tauri-apps/plugin-opener'
 import type { TFunction } from 'i18next'
 import { toast } from 'sonner'
-import { invokeTauri } from '../../hooks/useTauriInvoke'
+import { invokeTauri, openFolder } from '../../hooks/useTauriInvoke'
 import LockDiffModal from './modals/LockDiffModal'
 import type {
   BackupConfigDto,
@@ -374,7 +374,7 @@ const SettingsPage = ({
     if (!isTauri) return
     try {
       const dir = await invokeTauri<string>('get_log_dir')
-      await openPath(dir)
+      await openFolder(dir)
     } catch (err) {
       toast.error(t('logDir.openFailed', { error: String(err) }))
     }
