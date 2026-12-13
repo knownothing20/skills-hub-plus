@@ -113,12 +113,14 @@ fn hash_ignores_backup_suffixed_files() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     fs::create_dir_all(root).unwrap();
+    fs::create_dir_all(root.join("references")).unwrap();
     fs::write(root.join("SKILL.md"), b"# skill").unwrap();
 
+    // 目录名本身也计入指纹，所以目录要在取基准之前建好，
+    // 否则指纹的变化分不清是来自新目录还是备份文件。
     let before = hash_dir(root).unwrap();
 
     fs::write(root.join("SKILL.md.v3.6.0-backup"), b"old content").unwrap();
-    fs::create_dir_all(root.join("references")).unwrap();
     fs::write(root.join("references/notes-backup"), b"old notes").unwrap();
     assert_eq!(hash_dir(root).unwrap(), before, "备份文件不应影响指纹");
 
