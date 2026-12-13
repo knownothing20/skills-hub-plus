@@ -2206,11 +2206,20 @@ fn list_skill_dirs(root: &Path) -> Vec<String> {
         if !path.is_dir() {
             continue;
         }
+        // 与 `scan_tool_dir` 保持同一口径：以 `_` / `.` 开头的目录是共享模块目录、
+        // 宿主自己的隐藏目录，或本应用 `.skills-hub-*` 暂存/回收站中间名，
+        // 都不是可安装技能。这里若不过滤，暂存残留会被当成技能名报出去。
+        let dir_name = entry.file_name();
+        let Some(dir_name) = dir_name.to_str() else {
+            // 非 UTF-8 目录名在整条同步链路上都无法表达，跳过而不是塞进替换字符
+            continue;
+        };
+        if dir_name.starts_with('_') || dir_name.starts_with('.') {
+            continue;
+        }
         // 技能目录必须含 SKILL.md，避免把临时目录当成技能
         if path.join("SKILL.md").is_file() {
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                out.push(name.to_string());
-            }
+            out.push(dir_name.to_string());
         }
     }
     out.sort();
@@ -2305,4 +2314,37 @@ pub fn discover_root_instances(adapter: &ToolAdapter) -> Vec<SkillRootInstance> 
         });
     }
     out
+}
+
+/// 列出本应用会写入的全部技能根目录（内置工具、多账号实例、自定义工具），已去重。
+///
+/// 用途是启动时的残留暂存目录清扫：`.skills-hub-*` 中间名只在对应的根目录里
+/// 产生，所以清扫必须逐个根跑一遍，不能只扫母库。
+pub fn managed_skill_roots(store: &SkillStore) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+
+    for adapter in default_tool_adapters() {
+        for instance in discover_root_instances(&adapter) {
+            if instance.exists && !instance.path.is_empty() {
+                roots.push(PathBuf::from(instance.path));
+            }
+        }
+    }
+
+    if let Ok(config) = load_tool_config(store) {
+        for tool in config.custom_tools {
+            if !tool.enabled {
+                continue;
+            }
+            if let Ok(root) = expand_custom_tool_path(&tool.skills_dir) {
+                if root.is_dir() {
+                    roots.push(root);
+                }
+            }
+        }
+    }
+
+    roots.sort();
+    roots.dedup();
+    roots
 }

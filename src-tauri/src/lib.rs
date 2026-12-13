@@ -305,20 +305,36 @@ pub fn run() {
                 core::installer::backfill_skill_descriptions(&store_clone);
 
                 // 清扫中断安装留下的隐藏暂存目录（`.skills-hub-*`）。这些目录
-                // 正常路径会自己收掉，但进程被杀/断电时会残留，长期堆积占空间。
-                // 只动一小时以前的，避免撞上正在进行的安装。
+                // 正常路径会自己收掉，但进程被杀/断电、或 Windows 上回收站写入被
+                // 占用时会残留：既占空间，又因为里面还带着 SKILL.md 而被递归扫描的
+                // 宿主当成重复技能列出来。只动一小时以前的，避免撞上正在进行的操作。
+                const RESIDUE_MAX_AGE: std::time::Duration =
+                    std::time::Duration::from_secs(3600);
+
                 if let Ok(central_root) = core::central_repo::resolve_central_repo_path(
                     &handle_clone,
                     &store_clone,
                 ) {
-                    match core::temp_cleanup::cleanup_central_residue(
-                        &central_root,
-                        std::time::Duration::from_secs(3600),
-                    ) {
+                    match core::temp_cleanup::cleanup_residue(&central_root, RESIDUE_MAX_AGE) {
                         Ok(0) => {}
                         Ok(n) => log::info!("cleaned {n} stale staging dirs under {:?}", central_root),
                         Err(err) => log::warn!("staging cleanup warning: {err:#}"),
                     }
+                }
+
+                // 同一个前缀的垃圾也会落在每个工具的技能根目录里（`.skills-hub-trash-*`
+                // 是删除前 rename 到同卷的暂存名）。以前只扫母库，工具根从没清过，
+                // 实测在 workbuddy / antigravity / doubao / codex 等处堆积了 29 个。
+                let managed_roots = core::tool_adapters::managed_skill_roots(&store_clone);
+                let cleaned = core::temp_cleanup::cleanup_residue_roots(
+                    &managed_roots,
+                    RESIDUE_MAX_AGE,
+                );
+                if cleaned > 0 {
+                    log::info!(
+                        "cleaned {cleaned} stale staging dirs across {} tool skill roots",
+                        managed_roots.len()
+                    );
                 }
 
                 // 如果启用了自动备份，启动时异步静默更新备份
