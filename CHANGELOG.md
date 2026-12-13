@@ -2,6 +2,44 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- **`.skills-hub-trash-*` 残留把技能列表刷成重复条目**。删除/覆盖一个技能副本时，
+  `safe_fs` 会先把目标目录 rename 成同卷暂存名 `.skills-hub-trash-<uuid>`，再交给
+  系统回收站。回收站接收成功后这一步不留痕；但进程被杀、断电，或 Windows 上回收站
+  写入被占用（杀软/索引器锁目录很常见）时，暂存目录就永久留在技能根里。更糟的是它
+  里面仍带着 `SKILL.md`——任何按「含 `SKILL.md` 即技能」递归扫描的宿主（WorkBuddy）
+  都会把它当成独立技能列出来，于是同一个技能显示成 5、6 份。实测各工具根共堆积
+  29 个目录 / 4.83 MB（workbuddy、workbuddy_ai、antigravity、doubao#4、doubao#5、
+  codex）。
+
+  三处一起改：
+
+  | 位置 | 改动 |
+  |---|---|
+  | `lib.rs` 启动清扫 | 以前只扫母库，工具根从没清过。现在 `managed_skill_roots()` 枚举出内置工具、多账号实例和自定义工具的全部技能根，逐个跑一次 `cleanup_residue` |
+  | `safe_fs.rs` 回收站失败分支 | `path_entry_exists(&holding)?` 的 `?` 会把「stat 不到暂存目录」直接抛成错误，既不还原也不记录，暂存目录原地留下。改成 `unwrap_or(true)`：读不到就按「还在」处理，先尝试还原 |
+  | `tool_adapters::list_skill_dirs` | 与 `scan_tool_dir` 对齐，跳过 `_` / `.` 开头的目录。原先这里不过滤，暂存残留会被当成技能名报给前端 |
+
+  清扫器从 `cleanup_central_residue` 改名为 `cleanup_residue` 并新增
+  `cleanup_residue_roots`（一个根失败不阻塞其它根）；保留一小时窗口，避免撞上
+  正在进行的操作。前缀常量 `RESIDUE_PREFIX = ".skills-hub-"` 本就同时覆盖
+  install 暂存与 trash 暂存，未改判定口径。
+
+- **手工备份文件被当成技能内容，清理它会让 `pull` 判冲突**。升级技能前习惯先留一份
+  备份，例如 `SKILL.md.v3.6.0-backup`。忽略规则原先只认 `.bak`、`.orig` 这类带点的
+  后缀，拦不住 `-backup`，于是备份文件被记进基线并铺到所有副本；之后谁把它清理掉，
+  谁就变成「偏离基线的一份」，和另一处真实改动凑成两份，`pull` 停下要求人工指定。
+
+  `DEFAULT_IGNORES` 增加一条 `*-backup`（按文件名后缀匹配）。规则加在
+  `content_hash` 层而不是 `peer_sync::IGNORED_SUFFIXES`，因为前者是全链路共用的
+  ——`pull` 判定、内容指纹、副本复制、`status` 的落后判定都读它；只改后者会让
+  `pull` 与其它环节的口径分叉。以 `-backup` 结尾的文件从此不计入指纹、不被复制，
+  留在原地也不会影响同步。匹配范围仅限文件名后缀，`backup-notes.md` 这类命名照常
+  计入。
+
 ## [2.0.13] - 2026-11-27
 
 ### Added

@@ -102,3 +102,37 @@ fn hash_matches_peer_snapshot_semantics_on_identical_dirs() {
     }
     assert_eq!(hash_dir(&a).unwrap(), hash_dir(&b).unwrap());
 }
+
+/// 升级前手工留下的备份（`SKILL.md.v3.6.0-backup`）不计入指纹。
+///
+/// 回归背景：它曾被记进基线并铺到所有副本，之后谁清理它，谁就变成
+/// 「偏离基线的一份」，pull 直接判冲突。结尾是 `-backup` 而不是 `.bak`，
+/// 只认后缀 `.bak` 的旧规则拦不住它。
+#[test]
+fn hash_ignores_backup_suffixed_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    fs::create_dir_all(root).unwrap();
+    fs::write(root.join("SKILL.md"), b"# skill").unwrap();
+
+    let before = hash_dir(root).unwrap();
+
+    fs::write(root.join("SKILL.md.v3.6.0-backup"), b"old content").unwrap();
+    fs::create_dir_all(root.join("references")).unwrap();
+    fs::write(root.join("references/notes-backup"), b"old notes").unwrap();
+    assert_eq!(hash_dir(root).unwrap(), before, "备份文件不应影响指纹");
+
+    // 只认文件名后缀：正文里提到 backup 的正常文件、以 -backup 开头的文件都照常计入
+    fs::write(root.join("backup-guide.md"), b"how to restore").unwrap();
+    let with_guide = hash_dir(root).unwrap();
+    assert_ne!(with_guide, before, "普通文件仍须计入指纹");
+    fs::remove_file(root.join("backup-guide.md")).unwrap();
+
+    // 名字相近但不是后缀的文件不能被误伤
+    fs::write(root.join("references/backup-notes.md"), b"still content").unwrap();
+    assert_ne!(
+        hash_dir(root).unwrap(),
+        before,
+        "-backup 之外的命名仍须计入"
+    );
+}

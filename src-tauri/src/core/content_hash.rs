@@ -20,6 +20,10 @@ const DEFAULT_IGNORES: &[&str] = &[
     ".agentport-tmp",
     ".codex-tmp",
     "tmp",
+    // 升级技能前手工留下的备份（如 SKILL.md.v3.6.0-backup）。不忽略的话它会被
+    // 记进基线并铺到所有副本；之后谁清理它，谁就成了「偏离基线的一份」，
+    // pull 会判冲突。只认 -backup 结尾的文件名，不匹配同名目录。
+    "*-backup",
 ];
 
 pub(crate) fn load_ignore_patterns(root: &Path) -> Vec<String> {
