@@ -22,7 +22,7 @@ pub fn mark_temp_dir(dir: &Path) -> Result<()> {
 
 // 这个模块此前从未在 `core/mod.rs` 里声明过，一直没被编译，所以这些旧函数
 // 的 dead_code 到最近才暴露。保留实现、显式放行，避免顺手删掉别人将来要接的
-// 清理逻辑；模块内新增的 `cleanup_central_residue` 是有真实调用方的。
+// 清理逻辑；模块内新增的 `cleanup_residue` 是有真实调用方的。
 #[allow(dead_code)]
 pub fn cleanup_old_git_temp_dirs<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -96,30 +96,54 @@ fn cleanup_old_git_temp_dirs_in(cache_dir: &Path, max_age: Duration) -> Result<u
 #[path = "tests/temp_cleanup.rs"]
 mod tests;
 
-/// 归档在中心库根下、由本应用创建的隐藏暂存目录前缀。
+/// 本应用在受管根目录下创建的隐藏暂存目录前缀。
 ///
-/// `.skills-hub-<operation>-<uuid>` 由 `installer::hidden_staging_path` 生成，
-/// 正常路径下成功会 publish 掉、失败会 `move_internal_to_trash` 掉。但进程被杀、
-/// 断电、回收站写失败时它会留在原地——实测母库曾堆积 47 个这类目录（5.1MB）。
-/// 启动时清扫一次，把它们补送回收站。
-const CENTRAL_RESIDUE_PREFIX: &str = ".skills-hub-";
+/// 目前有两类同前缀目录：
+/// - `.skills-hub-<operation>-<uuid>`，由 `installer::hidden_staging_path` 生成；
+/// - `.skills-hub-trash-<uuid>`，由 `safe_fs::unique_system_trash_holding_path`
+///   生成，用于把待删目录先 rename 到同卷暂存名，再交给系统回收站。
+///
+/// 两类在正常路径下都会自己收掉。但进程被杀、断电、回收站写入被占用（Windows
+/// 上杀软锁目录很常见）时会留在原地——实测母库曾堆积 47 个 install 残留
+/// （5.1MB），各工具技能根目录则堆积了 29 个 trash 残留（4.83MB）。
+/// 更麻烦的是这些目录里仍带着 `SKILL.md`，任何按「含 SKILL.md 即技能」递归扫描
+/// 的宿主（WorkBuddy 等）都会把它们当成重复技能列出来。
+///
+/// 所以清扫要覆盖**每一个受管根**，不只是母库。
+const RESIDUE_PREFIX: &str = ".skills-hub-";
 
-/// 清扫中心库根下的残留暂存目录。`max_age` 之前的才动，避免误删正在安装的。
-pub fn cleanup_central_residue(central_root: &Path, max_age: Duration) -> Result<usize> {
-    let stale = stale_central_residue(central_root, max_age);
+/// 清扫某个受管根下的残留暂存目录。`max_age` 之前的才动，避免误删正在进行的操作。
+///
+/// 对母库和每个工具技能根目录都应该各调一次。
+pub fn cleanup_residue(root: &Path, max_age: Duration) -> Result<usize> {
+    let stale = stale_residue(root, max_age);
     let mut removed = 0usize;
     for path in stale {
-        if move_internal_to_trash(central_root, &path).is_ok() {
+        if move_internal_to_trash(root, &path).is_ok() {
             removed += 1;
         }
     }
     Ok(removed)
 }
 
+/// 对一组受管根各跑一次残留清扫，返回清掉的目录总数。
+///
+/// 单个根失败只记日志、不中断——一个被占用的根不该挡住其它根的清理。
+pub fn cleanup_residue_roots(roots: &[PathBuf], max_age: Duration) -> usize {
+    let mut removed = 0usize;
+    for root in roots {
+        match cleanup_residue(root, max_age) {
+            Ok(n) => removed += n,
+            Err(err) => log::warn!("residue cleanup warning for {:?}: {err:#}", root),
+        }
+    }
+    removed
+}
+
 /// 挑出可以清理的残留目录。与删除动作分开，这样筛选规则本身可以单测，
 /// 不必依赖系统回收站在测试环境里可用。
-pub(crate) fn stale_central_residue(central_root: &Path, max_age: Duration) -> Vec<PathBuf> {
-    if !central_root.is_dir() {
+pub(crate) fn stale_residue(root: &Path, max_age: Duration) -> Vec<PathBuf> {
+    if !root.is_dir() {
         return Vec::new();
     }
     let cutoff = SystemTime::now()
@@ -127,7 +151,7 @@ pub(crate) fn stale_central_residue(central_root: &Path, max_age: Duration) -> V
         .unwrap_or(SystemTime::UNIX_EPOCH);
 
     let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(central_root) else {
+    let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
     for entry in entries.flatten() {
@@ -137,7 +161,7 @@ pub(crate) fn stale_central_residue(central_root: &Path, max_age: Duration) -> V
         }
         let name = entry.file_name().to_string_lossy().to_string();
         // 只动本应用的隐藏目录；正式技能名不会以点开头（validate_skill_name 拦着）。
-        if !name.starts_with(CENTRAL_RESIDUE_PREFIX) {
+        if !name.starts_with(RESIDUE_PREFIX) {
             continue;
         }
         let Ok(meta) = std::fs::metadata(&path) else {

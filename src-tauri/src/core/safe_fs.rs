@@ -841,7 +841,11 @@ fn move_checked_to_system_trash(
     rename_no_replace(path, &holding)
         .with_context(|| format!("TRASH_MOVE_FAILED|stage {:?} as {:?}", path, holding))?;
     if let Err(trash_err) = trash::delete(&holding) {
-        if path_entry_exists(&holding)? {
+        // 这里不能用 `?`：stat 不到暂存目录时（Windows 上杀软/索引器会短暂锁住
+        // 刚 rename 出来的目录），`?` 会直接返回错误，既没还原也不记录，暂存目录
+        // 就永久留在技能根里——正是 `.skills-hub-trash-*` 残留的来源之一。
+        // 读不到就按"还在"处理，至少先尝试还原。
+        if path_entry_exists(&holding).unwrap_or(true) {
             rename_no_replace(&holding, path).with_context(|| {
                 format!(
                     "TRASH_ROLLBACK_FAILED|system Trash failed ({trash_err}); restore {:?}",
