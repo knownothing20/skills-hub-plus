@@ -115,7 +115,8 @@ function App() {
   const [activeView, setActiveView] = useState<ActiveView>('myskills')
   const [managementTab, setManagementTab] = useState<ManagementTab>('tags')
   const [detailSkill, setDetailSkill] = useState<ManagedSkill | null>(null)
-  const { libraryHealth, refreshLibraryHealth } = useLibraryHealth()
+  const { libraryHealth, overview, refreshLibraryHealth, forceOverview } = useLibraryHealth(managedSkills, loading)
+  const peerVersionLabels = overview?.versions ?? {}
   const {
     staleStatuses,
     staleBySkillTool,
@@ -127,7 +128,7 @@ function App() {
     setAutoRefresh: setStaleAutoRefresh,
     refreshOne: refreshStaleOne,
     refreshStaleStatus,
-  } = useStaleCopies()
+  } = useStaleCopies(overview, refreshLibraryHealth)
 
   const handleAutoRefreshStaleChange = useCallback(
     async (next: boolean) => {
@@ -181,34 +182,19 @@ function App() {
         await invokeTauri('refresh_skill_mirror', { skillId })
         toast.success(t('central.mirrorRefreshed'))
         await loadManagedSkills()
-        void refreshStaleMirrors()
-        void refreshLibraryHealth()
-        // 母库刚被覆盖，副本相对母库可能立刻变落后；顺手刷一遍，
-        // 免得用户再手动点一次（副本侧本来就是自动的）。
-        void refreshStaleStatus()
+        refreshLibraryHealth()
       } catch (err) {
         toast.error(describeMirrorFailure(err, t))
       }
     },
-    [invokeTauri, loadManagedSkills, refreshLibraryHealth, refreshStaleMirrors, refreshStaleStatus],
+    [loadManagedSkills, refreshLibraryHealth, t],
   )
 
-  // 手动刷新：列表、健康栏、落后状态（副本 + 母库）、版本字母一起重读
+  // An explicit user refresh bypasses the display cache.
   const refreshAll = useCallback(async () => {
     await loadManagedSkills()
-    void refreshLibraryHealth()
-    void refreshStaleStatus()
-    void refreshStaleMirrors()
-    invokeTauri<Record<string, Record<string, string>>>('get_peer_version_map')
-      .then((map) => setPeerVersionLabels(map || {}))
-      .catch(() => {})
-  }, [
-    invokeTauri,
-    loadManagedSkills,
-    refreshLibraryHealth,
-    refreshStaleStatus,
-    refreshStaleMirrors,
-  ])
+    forceOverview()
+  }, [loadManagedSkills, forceOverview])
 
   // 全库「以最新为准」同步：后端 reconcile_all 会比对每个技能的基线，
   // 采纳唯一偏离的那一份，再铺给母库与其余副本。母库在这里没有特权。
@@ -243,13 +229,14 @@ function App() {
           }),
         )
       }
-      await refreshAll()
+      await loadManagedSkills()
+      refreshLibraryHealth()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setSyncAllBusy(false)
     }
-  }, [invokeTauri, refreshAll, setError, setSuccessToastMessage, syncAllBusy, t])
+  }, [loadManagedSkills, refreshLibraryHealth, setError, setSuccessToastMessage, syncAllBusy, t])
 
   // 后台同步完副本后会让界面重新拉一次数据
   useEffect(() => {
@@ -278,22 +265,6 @@ function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [refreshAll])
-
-  // 各副本的版本字母：列表渲染完再异步算，不阻塞首屏
-  const [peerVersionLabels, setPeerVersionLabels] = useState<
-    Record<string, Record<string, string>>
-  >({})
-  useEffect(() => {
-    let cancelled = false
-    invokeTauri<Record<string, Record<string, string>>>('get_peer_version_map')
-      .then((map) => {
-        if (!cancelled) setPeerVersionLabels(map || {})
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [managedSkills])
 
   // 有操作时告诉后端「人还在」，用于界面隐藏后的闲置回收计时（30 秒最多上报一次）
   useEffect(() => {
@@ -432,49 +403,6 @@ function App() {
       cancelled = true
     }
   }, [isTauri, managedSkills])
-
-  // One refresh per changed list. The Rust worker alone performs startup writes.
-  useEffect(() => {
-    if (!isTauri || managedSkills.length === 0) return
-    void refreshLibraryHealth()
-    void refreshStaleStatus()
-    void refreshStaleMirrors()
-  }, [isTauri, managedSkills, refreshLibraryHealth, refreshStaleStatus, refreshStaleMirrors])
-
-  // 「落后」和版本字母都是扫盘得出的，而盘上的东西会被别的软件改（用户在
-  // Codex 里存一下文件、技能自己写日志），本进程完全看不见这些变化。只在
-  // 列表变化时重扫，界面就会长期停在旧结论上。
-  //
-  // 这里必须把**四件事**一起重扫，漏一件就会出现「界面互相打脸」：
-  // 卡片上母库角标还挂着启动时算出的「!」（staleMirrors 没重扫），
-  // 而版本字母表已按新内容算过了（peerVersionLabels 空），于是用户看到
-  // 「说母库和主 skill 不同，却一个字母都没有」——正是 2026-11-21 报的
-  // 「母库和主skill不同为什么没有版本的图标」。
-  // 健康栏 / 副本落后 / 母库落后 / 版本字母，四者共用同一批目录，
-  // 必须同一时刻取快照，否则永远可能自相矛盾。
-  useEffect(() => {
-    if (!isTauri) return
-    let timer: number | undefined
-    const rescan = () => {
-      window.clearTimeout(timer)
-      if (document.visibilityState !== 'visible') return
-      timer = window.setTimeout(() => {
-        void refreshLibraryHealth()
-        void refreshStaleStatus()
-        void refreshStaleMirrors()
-        invokeTauri<Record<string, Record<string, string>>>('get_peer_version_map')
-          .then((map) => setPeerVersionLabels(map || {}))
-          .catch(() => {})
-      }, 400)
-    }
-    window.addEventListener('focus', rescan)
-    document.addEventListener('visibilitychange', rescan)
-    return () => {
-      window.clearTimeout(timer)
-      window.removeEventListener('focus', rescan)
-      document.removeEventListener('visibilitychange', rescan)
-    }
-  }, [isTauri, invokeTauri, refreshLibraryHealth, refreshStaleStatus, refreshStaleMirrors])
 
   const handleHealthBarClick = useCallback(() => {
     if (!libraryHealth) return

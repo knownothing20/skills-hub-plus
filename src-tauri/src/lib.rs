@@ -304,6 +304,7 @@ pub fn run() {
             }
 
             app.manage(store.clone());
+            app.manage(Arc::new(core::overview::OverviewCache::default()));
             app.manage(Arc::new(CancelToken::new()));
 
             if let Err(err) = core::central_repo::migrate_legacy_central_if_needed(app.handle(), &store) {
@@ -601,6 +602,7 @@ pub fn run() {
             commands::restore_backup_now,
             commands::get_default_sync_mode,
             commands::get_library_health,
+            commands::get_library_overview,
             commands::export_skills_lock_cmd,
             commands::import_skills_lock_cmd
         ])

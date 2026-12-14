@@ -24,7 +24,7 @@ pub struct StaleCopyStatusDto {
 }
 
 impl StaleCopyStatusDto {
-    fn from_status(status: StaleCopyStatus, tool_label: String) -> Self {
+    pub(crate) fn from_status(status: StaleCopyStatus, tool_label: String) -> Self {
         let verdict = match status.verdict {
             crate::core::stale_copies::StaleVerdict::Behind => "behind",
             crate::core::stale_copies::StaleVerdict::HandEdited => "hand_edited",

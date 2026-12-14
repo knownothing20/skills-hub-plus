@@ -595,6 +595,14 @@ pub fn version_labels(
 ) -> Result<std::collections::HashMap<String, String>> {
     let targets = store.list_skill_targets(&skill.id)?;
 
+    Ok(labels_from_snapshots(skill, &targets, snapshot_with_time))
+}
+
+pub(crate) fn labels_from_snapshots(
+    skill: &SkillRecord,
+    targets: &[crate::core::skill_store::SkillTargetRecord],
+    snapshot_with_time: impl Fn(&Path) -> (String, u64),
+) -> std::collections::HashMap<String, String> {
     // 先算出每个副本的快照与最新时间
     struct Peer {
         key: String,
@@ -602,7 +610,7 @@ pub fn version_labels(
         newest: u64,
     }
     let mut peers: Vec<Peer> = Vec::new();
-    for target in &targets {
+    for target in targets {
         let path = PathBuf::from(&target.target_path);
         if !path.is_dir() {
             continue;
@@ -646,7 +654,7 @@ pub fn version_labels(
     }
     // 只有一个版本：不标
     if by_fp.len() <= 1 {
-        return Ok(std::collections::HashMap::new());
+        return std::collections::HashMap::new();
     }
 
     let mut ordered: Vec<(String, u64)> = by_fp.into_iter().collect();
@@ -663,7 +671,7 @@ pub fn version_labels(
             out.insert(peer.key, letter.clone());
         }
     }
-    Ok(out)
+    out
 }
 
 fn target_key(tool: &str, instance: &str) -> String {

@@ -1,40 +1,57 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { listen } from '@tauri-apps/api/event'
 import { isTauri, invokeTauri } from './useTauriInvoke'
-import type { LibraryHealthReportDto } from '../components/skills/types'
+import { overviewQueue } from './overviewQueue'
+import type { LibraryOverviewDto, ManagedSkill } from '../components/skills/types'
 
-/**
- * Loads the backend library health report (sync targets liveness + idle
- * skills). Health is an auxiliary signal: failures are logged instead of
- * surfacing a blocking error toast.
- */
-export function useLibraryHealth() {
-  const [libraryHealth, setLibraryHealth] = useState<LibraryHealthReportDto | null>(
-    null,
-  )
-  const [libraryHealthLoading, setLibraryHealthLoading] = useState(false)
-
-  const refreshLibraryHealth = useCallback(async () => {
+/** All card badges come from the same read-only report. No write uses it. */
+export function useLibraryHealth(skills: ManagedSkill[], loading: boolean) {
+  const [overview, setOverview] = useState<LibraryOverviewDto | null>(null)
+  const queue = useMemo(() => overviewQueue(async (level) => {
     if (!isTauri) return
-    setLibraryHealthLoading(true)
     try {
-      const report =
-        await invokeTauri<LibraryHealthReportDto>('get_library_health')
-      setLibraryHealth(report)
+      const report = await invokeTauri<LibraryOverviewDto>('get_library_overview', {
+        force: level === 'force',
+        check: level === 'check',
+      })
+      setOverview(report)
     } catch (err) {
-      // Non-fatal; the app still works without health badges.
       console.warn(err)
-    } finally {
-      setLibraryHealthLoading(false)
     }
-  }, [])
+  }), [])
 
   useEffect(() => {
-    void refreshLibraryHealth()
-  }, [refreshLibraryHealth])
+    if (!isTauri) return
+    const focus = () => {
+      if (document.visibilityState === 'visible') queue.request()
+    }
+    const visibility = () => {
+      queue.pause(loading || document.visibilityState !== 'visible')
+      focus()
+    }
+    queue.pause(loading || document.visibilityState !== 'visible')
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    void listen('overview-invalidated', () => queue.request()).then((fn) => {
+      if (cancelled) fn()
+      else unlisten = fn
+    })
+    window.addEventListener('focus', focus)
+    document.addEventListener('visibilitychange', visibility)
+    return () => {
+      cancelled = true
+      unlisten?.()
+      window.removeEventListener('focus', focus)
+      document.removeEventListener('visibilitychange', visibility)
+    }
+  }, [queue, loading])
 
-  return {
-    libraryHealth,
-    libraryHealthLoading,
-    refreshLibraryHealth,
-  }
+  useEffect(() => {
+    queue.request()
+  }, [queue, skills])
+  useEffect(() => () => queue.cancel(), [queue])
+
+  const refreshLibraryHealth = useCallback(() => queue.request('check'), [queue])
+  const forceOverview = useCallback(() => queue.request('force'), [queue])
+  return { libraryHealth: overview?.health ?? null, overview, refreshLibraryHealth, forceOverview }
 }

@@ -17,7 +17,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 const QUIET: Duration = Duration::from_millis(850);
 const CONFIRM: Duration = Duration::from_secs(2);
@@ -272,6 +272,10 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
         .ok();
     // Keep the receiver connected even if the platform lacks a watcher.
     let _keepalive = tx;
+    let cache = app
+        .state::<Arc<crate::core::overview::OverviewCache>>()
+        .inner()
+        .clone();
     let mut watching = BTreeSet::new();
     let mut state = State::default();
     let mut index = Index::default();
@@ -302,7 +306,11 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
         let lost = overflow.swap(false, Ordering::Relaxed);
         let audit = now >= next_audit || lost;
         let mut discovery = audit;
-        if flush_at.is_some_and(|t| now >= t) {
+        let flush = flush_at.is_some_and(|t| now >= t);
+        if lost || flush {
+            cache.invalidate(&events, lost);
+        }
+        if flush {
             flush_at = None;
             for path in std::mem::take(&mut events) {
                 discovery |= index.classify(&path, &mut dirty);
@@ -369,6 +377,11 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
         initial = false;
         if !dirty.is_empty() {
             state.sync(&app, &store, &skills, &dirty);
+            // Refresh the badges even for a same-mtime edit or a reverted conflict.
+            // Never create a WebView just to display a notification.
+            if !app.webview_windows().is_empty() {
+                let _ = app.emit("overview-invalidated", ());
+            }
             for (path, (root, id)) in &index.paths {
                 if dirty.contains(id) {
                     state.stamps.insert(path.clone(), stamp(root));

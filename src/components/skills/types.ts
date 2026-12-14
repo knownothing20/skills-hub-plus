@@ -374,3 +374,12 @@ export type LockDiffReportDto = {
 }
 
 
+
+export type LibraryOverviewDto = {
+  health: LibraryHealthReportDto
+  copies: StaleCopyStatusDto[]
+  mirrors: StaleMirrorDto[]
+  versions: Record<string, Record<string, string>>
+  files_read: number
+  bytes_read: number
+}

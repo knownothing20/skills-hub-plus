@@ -18,7 +18,7 @@ use super::peer_sync::snapshot_with_time;
 use super::skill_store::SkillStore;
 use super::stale_copies::scan_dir_latest_mtime;
 
-const MTIME_TOLERANCE_MS: u64 = 2000;
+pub(crate) const MTIME_TOLERANCE_MS: u64 = 2000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct StaleMirror {

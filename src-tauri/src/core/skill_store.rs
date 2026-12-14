@@ -783,21 +783,24 @@ impl SkillStore {
          WHERE skill_id = ?1
          ORDER BY tool ASC, scope ASC, project_path ASC, instance ASC",
             )?;
-            let rows = stmt.query_map(params![skill_id], |row| {
-                Ok(SkillTargetRecord {
-                    id: row.get(0)?,
-                    skill_id: row.get(1)?,
-                    tool: row.get(2)?,
-                    scope: row.get(3)?,
-                    project_path: row.get(4)?,
-                    target_path: row.get(5)?,
-                    mode: row.get(6)?,
-                    status: row.get(7)?,
-                    last_error: row.get(8)?,
-                    synced_at: row.get(9)?,
-                    instance: row.get(10)?,
-                })
-            })?;
+            let rows = stmt.query_map(params![skill_id], read_skill_target)?;
+
+            let mut items = Vec::new();
+            for row in rows {
+                items.push(row?);
+            }
+            Ok(items)
+        })
+    }
+
+    pub(crate) fn overview_targets(&self) -> Result<Vec<SkillTargetRecord>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, skill_id, tool, scope, project_path, target_path, mode, status, last_error, synced_at, instance
+         FROM skill_targets
+         ORDER BY skill_id, tool ASC, scope ASC, project_path ASC, instance ASC",
+            )?;
+            let rows = stmt.query_map([], read_skill_target)?;
 
             let mut items = Vec::new();
             for row in rows {
@@ -1013,6 +1016,22 @@ impl SkillStore {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         f(&conn)
     }
+}
+
+fn read_skill_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<SkillTargetRecord> {
+    Ok(SkillTargetRecord {
+        id: row.get(0)?,
+        skill_id: row.get(1)?,
+        tool: row.get(2)?,
+        scope: row.get(3)?,
+        project_path: row.get(4)?,
+        target_path: row.get(5)?,
+        mode: row.get(6)?,
+        status: row.get(7)?,
+        last_error: row.get(8)?,
+        synced_at: row.get(9)?,
+        instance: row.get(10)?,
+    })
 }
 
 fn upsert_skill_target_on_conn(conn: &Connection, record: &SkillTargetRecord) -> Result<()> {

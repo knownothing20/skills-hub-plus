@@ -74,7 +74,7 @@ pub fn scan_dir_latest_mtime(dir: &Path) -> (u64, usize) {
 /// 主 skill（创造者软件目录）优先，回退母库镜像。
 /// 与 `commands::sync_commands::resolve_skill_source` 语义一致；
 /// 这里在 core 层复刻，避免 core 反向依赖 commands。
-fn skill_source_dir(skill: &SkillRecord) -> PathBuf {
+pub(crate) fn skill_source_dir(skill: &SkillRecord) -> PathBuf {
     if skill.source_type == "local" {
         if let Some(source_ref) = skill
             .source_ref
@@ -88,7 +88,7 @@ fn skill_source_dir(skill: &SkillRecord) -> PathBuf {
     PathBuf::from(&skill.central_path)
 }
 
-fn same_existing_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_existing_path(a: &Path, b: &Path) -> bool {
     let resolve = |p: &Path| std::fs::canonicalize(p).ok();
     match (resolve(a), resolve(b)) {
         (Some(ra), Some(rb)) => ra == rb,
@@ -133,30 +133,34 @@ fn classify_copy_target(source: &Path, target: &Path) -> Option<StaleVerdict> {
     let (source_mtime, _) = scan_dir_latest_mtime(source);
     let (target_mtime, _) = scan_dir_latest_mtime(target);
 
+    Some(difference_verdict(source_mtime, target_mtime, || {
+        // 母版较新：副本含独有文件，同样是手改铁证。
+        let source_set = relative_file_set(source).ok()?;
+        let target_set = relative_file_set(target).ok()?;
+        Some(target_set.is_subset(&source_set))
+    }))
+}
+
+pub(crate) fn difference_verdict(
+    source_mtime: u64,
+    target_mtime: u64,
+    subset: impl FnOnce() -> Option<bool>,
+) -> StaleVerdict {
     // 内容不同、时间也分不清先后：保守起见按冲突处理，不自动动。
     if source_mtime.abs_diff(target_mtime) <= MTIME_TOLERANCE_MS {
-        return Some(StaleVerdict::Conflict);
+        return StaleVerdict::Conflict;
     }
 
     // 内容不同且副本更新 → 手改，绝不自动覆盖。
     if target_mtime > source_mtime + MTIME_TOLERANCE_MS {
-        return Some(StaleVerdict::HandEdited);
+        return StaleVerdict::HandEdited;
     }
 
-    // 母版较新：副本含独有文件，同样是手改铁证。
-    let source_set = match relative_file_set(source) {
-        Ok(set) => set,
-        Err(_) => return Some(StaleVerdict::Conflict),
-    };
-    let target_set = match relative_file_set(target) {
-        Ok(set) => set,
-        Err(_) => return Some(StaleVerdict::Conflict),
-    };
-    if !target_set.is_subset(&source_set) {
-        return Some(StaleVerdict::HandEdited);
+    match subset() {
+        Some(true) => StaleVerdict::Behind,
+        Some(false) => StaleVerdict::HandEdited,
+        None => StaleVerdict::Conflict,
     }
-
-    Some(StaleVerdict::Behind)
 }
 
 /// 扫描全库的物理副本目标，返回所有「落后」条目。

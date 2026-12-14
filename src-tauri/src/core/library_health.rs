@@ -59,6 +59,26 @@ pub fn build_library_health_report(
     now_secs: u64,
 ) -> Result<LibraryHealthReport> {
     let skills = store.list_skills()?;
+    let targets = grouped_targets(store)?;
+    Ok(health_from_rows(central_root, &skills, &targets, now_secs))
+}
+
+pub(crate) type TargetMap = std::collections::HashMap<String, Vec<SkillTargetRecord>>;
+
+pub(crate) fn grouped_targets(store: &SkillStore) -> Result<TargetMap> {
+    let mut result = TargetMap::new();
+    for t in store.overview_targets()? {
+        result.entry(t.skill_id.clone()).or_default().push(t);
+    }
+    Ok(result)
+}
+
+pub(crate) fn health_from_rows(
+    central_root: &Path,
+    skills: &[super::skill_store::SkillRecord],
+    by_skill: &TargetMap,
+    now_secs: u64,
+) -> LibraryHealthReport {
     let mut total: u64 = 0;
     let mut synced_skills: u64 = 0;
     let mut broken_targets: u64 = 0;
@@ -66,7 +86,10 @@ pub fn build_library_health_report(
     let mut health_skills = Vec::with_capacity(skills.len());
 
     for skill in skills {
-        let targets = store.list_skill_targets(&skill.id)?;
+        let targets = by_skill
+            .get(&skill.id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let owner_root = if skill.source_type == "local" {
             skill
                 .source_ref
@@ -106,7 +129,7 @@ pub fn build_library_health_report(
         });
     }
 
-    Ok(LibraryHealthReport {
+    LibraryHealthReport {
         summary: HealthSummary {
             total,
             synced_skills,
@@ -114,7 +137,7 @@ pub fn build_library_health_report(
             idle_skills,
         },
         skills: health_skills,
-    })
+    }
 }
 
 /// Classify one sync target. `None` means the target is valid; `Some` carries

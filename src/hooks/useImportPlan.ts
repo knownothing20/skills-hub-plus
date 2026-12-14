@@ -332,7 +332,9 @@ export function useImportPlan({
         setActionMessage(t('status.importCompleted'))
         setActionMessage(null)
         await loadManagedSkills()
-        await loadPlan()
+        // Closing the dialog refreshes the lightweight candidate list.
+        // Do not re-run onboarding and hash unrelated plugins after import.
+        setPlan(null)
         if (collectedErrors.length > 0) {
           showActionErrors(collectedErrors)
         } else if (successCount > 0) {
@@ -349,7 +351,6 @@ export function useImportPlan({
     [
       isInstalled,
       loadManagedSkills,
-      loadPlan,
       plan,
       selected,
       setActionMessage,
