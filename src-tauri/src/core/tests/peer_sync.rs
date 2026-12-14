@@ -630,3 +630,32 @@ fn snapshot_excludes_paths_listed_in_skillignore() {
         "副本的私有内容不该被覆盖"
     );
 }
+
+#[test]
+fn event_confirmation_resets_after_a_revert_and_protects_incomplete_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = make_store(tmp.path());
+    let a = tmp.path().join("central");
+    let b = tmp.path().join("copy");
+    write_skill(&a, "original");
+    write_skill(&b, "original");
+    let id = "event-confirmation";
+    seed_skill(&store, id, &a);
+    seed_target(&store, id, "codex", &b);
+    let skill = store.get_skill_by_id(id).unwrap().unwrap();
+    let run = || reconcile_skill(&store, &skill, true);
+    run().unwrap();
+    write_skill(&b, "change");
+    run().unwrap();
+    assert_eq!(read_body(&a), "original");
+    write_skill(&b, "original");
+    run().unwrap();
+    write_skill(&b, "change");
+    run().unwrap();
+    assert_eq!(read_body(&a), "original");
+    run().unwrap();
+    assert_eq!(read_body(&a), "change");
+    fs::remove_file(b.join("SKILL.md")).unwrap();
+    assert!(run().is_err());
+    assert_eq!(read_body(&a), "change");
+}

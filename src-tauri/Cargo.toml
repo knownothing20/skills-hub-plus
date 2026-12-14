@@ -1,6 +1,6 @@
 [package]
 name = "skills-hub"
-version = "2.0.13"
+version = "2.0.14"
 description = "A security-hardened desktop app for managing Agent Skills"
 authors = ["mcncarl and Skills Hub contributors"]
 license = "MIT"
@@ -54,6 +54,7 @@ trash = { version = "=5.2.6", default-features = false, features = ["coinit_mult
 # 默认会带上 bzip2 / zstd / lzma，都要 C 工具链，编译时间和产物体积都不划算，
 # deflate（flate2 + miniz_oxide）纯 Rust 够用。
 zip = { version = "2", default-features = false, features = ["deflate"] }
+notify = { version = "8.2.0", default-features = false, features = ["macos_fsevent"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }

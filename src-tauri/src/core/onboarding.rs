@@ -809,6 +809,143 @@ fn normalize_path_for_key(path: &Path) -> String {
     }
 }
 
+// Automatic discovery is deliberately separate from import. Never hash entire
+// tool trees, follow junctions or mutate the managed library on a file event.
+pub(crate) fn live_roots(store: &SkillStore) -> Result<Vec<(String, PathBuf)>> {
+    use super::tool_adapters::{
+        discover_root_instances, instance_accepts_sync, is_builtin_tool_enabled, load_tool_config,
+        resolve_default_path,
+    };
+    let config = load_tool_config(store)?;
+    let disabled = load_discovery_scan_config(store)?.disabled_source_keys;
+    let ignored = load_ignored_tools(store)?;
+    let mut roots = Vec::new();
+    let mut seen = HashSet::new();
+    for adapter in default_tool_adapters() {
+        let tool = adapter.id.as_key().to_string();
+        if !is_builtin_tool_enabled(&config, &tool)
+            || ignored.contains(&tool)
+            || disabled.contains(&tool_scan_source_key(adapter.relative_skills_dir))
+        {
+            continue;
+        }
+        let paths: Vec<PathBuf> = if adapter.instance_rule.is_some() {
+            discover_root_instances(&adapter)
+                .into_iter()
+                .filter(|i| i.exists && instance_accepts_sync(&i.account))
+                .map(|i| i.path.into())
+                .collect()
+        } else {
+            resolve_default_path(&adapter).into_iter().collect()
+        };
+        for path in paths {
+            if path.is_absolute()
+                && path.is_dir()
+                && seen.insert(path.clone())
+                && !super::tool_adapters::detect_link(&path).0
+            {
+                roots.push((tool.clone(), path));
+            }
+        }
+    }
+    Ok(roots)
+}
+
+pub(crate) fn local_candidates(
+    store: &SkillStore,
+    roots: &[(String, PathBuf)],
+) -> Result<OnboardingPlan> {
+    let mut excluded: HashSet<_> = load_ignored_skills(store)?
+        .into_iter()
+        .map(|s| s.to_lowercase())
+        .collect();
+    excluded.extend(
+        store
+            .list_skills()?
+            .into_iter()
+            .map(|s| s.name.to_lowercase()),
+    );
+    let managed: HashSet<_> = store
+        .list_all_skill_target_paths()?
+        .into_iter()
+        .map(|(_, p)| PathBuf::from(p))
+        .collect();
+    let mut grouped = std::collections::BTreeMap::<String, OnboardingGroup>::new();
+    for (tool, root) in roots {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(['.', '_']) || excluded.contains(&name.to_lowercase()) {
+                continue;
+            }
+            let path = entry.path();
+            if managed.contains(&path)
+                || !entry.file_type().is_ok_and(|t| t.is_dir())
+                || super::tool_adapters::detect_link(&path).0
+                || !fs::symlink_metadata(path.join("SKILL.md")).is_ok_and(|m| m.is_file())
+            {
+                continue;
+            }
+            let group = grouped
+                .entry(name.to_lowercase())
+                .or_insert_with(|| OnboardingGroup {
+                    name: name.clone(),
+                    variants: vec![],
+                    has_conflict: false,
+                });
+            group.has_conflict = !group.variants.is_empty();
+            group.variants.push(OnboardingVariant {
+                tool: tool.clone(),
+                name,
+                path,
+                fingerprint: None,
+                is_link: false,
+                link_target: None,
+                plugin_name: None,
+                plugin_version: None,
+                plugin_scope: None,
+            });
+        }
+    }
+    Ok(OnboardingPlan {
+        total_tools_scanned: roots.len(),
+        total_skills_found: grouped.len(),
+        groups: grouped.into_values().collect(),
+    })
+}
+
+#[test]
+fn discovery_only_lists_new_real_skill_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SkillStore::new(tmp.path().join("test.db"));
+    store.ensure_schema().unwrap();
+    let roots = vec![
+        ("codex".to_string(), tmp.path().join("a")),
+        ("zcode".to_string(), tmp.path().join("b")),
+    ];
+    add_ignored_skill(&store, "ignored").unwrap();
+    for (_, root) in &roots {
+        for name in ["ignored", "_shared", ".system", "sample", "partial"] {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            if name != "partial" {
+                fs::write(dir.join("SKILL.md"), "demo").unwrap();
+            }
+        }
+    }
+    let plan = local_candidates(&store, &roots).unwrap();
+    assert_eq!(plan.total_skills_found, 1);
+    assert_eq!(plan.groups[0].name, "sample");
+    assert!(plan.groups[0].has_conflict);
+    assert!(plan.groups[0]
+        .variants
+        .iter()
+        .all(|v| v.fingerprint.is_none()));
+    assert!(store.list_skills().unwrap().is_empty());
+}
+
 #[cfg(test)]
 #[path = "tests/onboarding.rs"]
 mod tests;

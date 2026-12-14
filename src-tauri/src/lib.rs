@@ -2,6 +2,7 @@
 // 这样 GUI 与 CLI 走的是完全相同的同步实现，不会出现两套行为。
 pub mod commands;
 pub mod core;
+mod live_sync;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use core::skill_store::{default_db_path, SkillStore};
 use core::tool_adapters::{default_tool_adapters, load_tool_config, save_tool_config, ToolConfig};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 
 /// 最后一次「有人在用界面」的毫秒时间戳。前端节流上报，窗口显示/隐藏时也会刷新。
@@ -21,9 +22,6 @@ static LAST_ACTIVITY_MS: AtomicU64 = AtomicU64::new(0);
 const IDLE_DESTROY_MS: u64 = 5 * 60 * 1000;
 /// 用户是否明确要求退出。只有它为 true 时才允许进程结束。
 static EXITING: AtomicBool = AtomicBool::new(false);
-/// 副本同步间隔：原件改动后最多这么久就会推送到各工具。
-const COPY_SYNC_INTERVAL_SECS: u64 = 5 * 60;
-
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -95,15 +93,35 @@ fn show_or_create_main_window<R: tauri::Runtime>(
         touch_activity_now();
         return Some(window);
     }
-    let built =
-        tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
-            .title("Skills Hub")
-            .inner_size(1200.0, 800.0)
-            .min_inner_size(900.0, 600.0)
-            .build()
-            .ok();
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")?;
+    let built = tauri::WebviewWindowBuilder::from_config(app, config)
+        .and_then(|builder| builder.build())
+        .map_err(|e| log::error!("Unable to restore main window: {e}"))
+        .ok()?;
+    attach_tray_close(&built);
     touch_activity_now();
-    built
+    Some(built)
+}
+
+fn attach_tray_close<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    let app = window.app_handle().clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            if !EXITING.load(Ordering::Relaxed) && app.try_state::<TrayHandle<R>>().is_some() {
+                if let Some(main) = app.get_webview_window("main") {
+                    if main.hide().is_ok() {
+                        api.prevent_close();
+                        touch_activity_now();
+                    }
+                }
+            }
+        }
+    });
 }
 
 fn open_folder_in_explorer(path: &std::path::Path) {
@@ -205,6 +223,15 @@ pub fn run() {
         }
     }
 
+    // A tray-only launch must not create WebView2 just to hide it.
+    let mut context = tauri::generate_context!();
+    if std::env::args().any(|arg| arg == "--minimized" || arg == "-m") {
+        for window in &mut context.config_mut().app.windows {
+            if window.label == "main" {
+                window.create = false;
+            }
+        }
+    }
     tauri::Builder::default()
         // 只允许一个实例：多开会让两个进程同时改技能目录和数据库
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -440,63 +467,18 @@ pub fn run() {
                 app.manage(TrayHandle(_tray));
             }
 
-            // 点窗口的 × 只隐藏到托盘，不退出；退出走托盘菜单
             if let Some(window) = app.get_webview_window("main") {
-                let window_for_event = window.clone();
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        let _ = window_for_event.hide();
-                        touch_activity_now();
-                    }
-                });
-            }
-
-            // 检查启动参数是否包含最小化启动
-            let start_minimized = std::env::args().any(|arg| arg == "--minimized" || arg == "-m");
-            if start_minimized {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
-                }
+                attach_tray_close(&window);
+            } else if app.try_state::<TrayHandle<tauri::Wry>>().is_none() {
+                let _=show_or_create_main_window(app.handle());
             }
             touch_activity_now();
 
-            // 每 5 分钟把原件的新内容推给落后副本（各工具、各账户）
+            // The event worker owns both the initial check and later confirmations.
             {
                 let handle = app.handle().clone();
                 let store = app.state::<SkillStore>().inner().clone();
-                std::thread::spawn(move || {
-                    // 启动后先跑一次：为还没有基线的技能建立基线，顺便处理积压的改动
-                    match core::peer_sync::reconcile_all(&store) {
-                        Ok((adopted, conflicts, unchanged)) => {
-                            log::info!(
-                                "startup peer sync: 采纳 {adopted} 个，冲突 {conflicts} 个，无变化 {unchanged} 个"
-                            );
-                            update_tray_alert(&handle, conflicts > 0);
-                            notify_sync_conflict(&handle, conflicts);
-                        }
-                        Err(err) => log::warn!("startup peer sync failed: {err:#}"),
-                    }
-                    let _ = handle.emit("skills-updated", ());
-                    loop {
-                    std::thread::sleep(std::time::Duration::from_secs(COPY_SYNC_INTERVAL_SECS));
-                    match core::peer_sync::reconcile_all(&store) {
-                        Ok((adopted, conflicts, unchanged)) => {
-                            // 每轮必打一行：无变化时也要留痕，否则日志里看不出
-                            // 定时器到底还活着没有——之前的写法只在有改动时打，
-                            // 长时间没日志根本无法区分「没改动」和「线程死了」。
-                            log::info!(
-                                "peer sync: 采纳 {adopted} 个，冲突 {conflicts} 个，无变化 {unchanged} 个"
-                            );
-                            update_tray_alert(&handle, conflicts > 0);
-                            notify_sync_conflict(&handle, conflicts);
-                        }
-                        Err(err) => log::warn!("peer sync failed: {err:#}"),
-                    }
-                    // 副本更新后让界面重新拉一次数据
-                    let _ = handle.emit("skills-updated", ());
-                    }
-                });
+                std::thread::spawn(move || live_sync::run(handle, store));
             }
 
             // 界面隐藏后闲置 5 分钟：销毁 WebView，把内存还给系统。
@@ -557,6 +539,7 @@ pub fn run() {
             commands::run_auto_update_now,
             commands::trigger_auto_update_task_now_cmd,
             commands::get_onboarding_plan,
+            commands::get_local_candidates,
             commands::get_discovery_scan_settings,
             commands::set_discovery_scan_config,
             commands::get_ignored_tools,
@@ -621,7 +604,7 @@ pub fn run() {
             commands::export_skills_lock_cmd,
             commands::import_skills_lock_cmd
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running tauri application")
         .run(|_app, event| {
             // 闲置回收销毁了主窗口，不能顺带把进程也结束掉：

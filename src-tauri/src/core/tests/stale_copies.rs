@@ -132,9 +132,14 @@ fn newer_source_reports_behind_and_refreshes() {
         .unwrap()
         .join("backup")
         .join("stale-copies")
-        .join("s1");
+        .join("s1")
+        .join("antigravity");
     assert!(
-        backup.join("SKILL.md").exists(),
+        walkdir::WalkDir::new(backup)
+            .into_iter()
+            .flatten()
+            .any(|e| e.file_name() == "SKILL.md"
+                && fs::read_to_string(e.path()).is_ok_and(|s| s == "old")),
         "backup must keep the old copy"
     );
 

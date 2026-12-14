@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::backup;
 use super::content_hash::{hash_dir, is_entry_ignored, load_ignore_patterns};
 use super::skill_store::{SkillRecord, SkillStore, SkillTargetRecord};
 use super::sync_engine;
@@ -218,7 +217,7 @@ pub fn set_auto_refresh_stale_copies(store: &SkillStore, enabled: bool) -> Resul
 
 /// 刷新一个落后副本：先重扫确认仍是 `Behind`（安全闸），再备份后替换。
 /// 备份写入 `<central_root>/../backup/stale-copies/<skill>/`，每个技能只保留
-/// 最近一份，覆盖式，不进系统回收站，避免堆积。
+/// 每次手动刷新都隔离工具、账号和快照，避免覆盖另一份副本。
 pub fn refresh_stale_copy(
     store: &SkillStore,
     central_root: &Path,
@@ -245,15 +244,13 @@ pub fn refresh_stale_copy(
         None => bail!("STALE_STATE_CHANGED|target is already in sync"),
     }
 
-    let backup_root = stale_backup_dir(central_root, &skill.name);
-    if backup_root.exists() {
-        std::fs::remove_dir_all(&backup_root)
-            .with_context(|| format!("clear stale backup {:?}", backup_root))?;
-    }
-    if let Some(parent) = backup_root.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    backup::copy_dir_all(target_path, &backup_root);
+    let backup_root = stale_backup_dir(central_root, &skill.name, tool, &target.id);
+    sync_engine::copy_dir_recursive(target_path, &backup_root)
+        .with_context(|| format!("back up copy to {:?}", backup_root))?;
+    anyhow::ensure!(
+        hash_dir(target_path)? == hash_dir(&backup_root)?,
+        "backup verification failed"
+    );
 
     // 替换必须走统一的同步路径：忽略清单内的私有内容（local/、node_modules…）
     // 原地保留，旧目录进回收站。这里曾经直接 remove_dir_all + copy，
@@ -301,6 +298,10 @@ pub fn startup_stale_refresh(store: &SkillStore, central_root: &Path) -> Result<
     let mut refreshed = 0usize;
     if auto {
         for status in &behind {
+            // Compatibility only. The live worker owns all baselined skills.
+            if !store.get_skill_baseline(&status.skill_id)?.is_empty() {
+                continue;
+            }
             match refresh_stale_copy(store, central_root, &status.skill_id, &status.tool) {
                 Ok(()) => refreshed += 1,
                 Err(err) => {
@@ -330,13 +331,16 @@ pub fn startup_stale_refresh(store: &SkillStore, central_root: &Path) -> Result<
     Ok((refreshed, remaining))
 }
 
-fn stale_backup_dir(central_root: &Path, skill_name: &str) -> PathBuf {
+fn stale_backup_dir(central_root: &Path, skill_name: &str, tool: &str, target_id: &str) -> PathBuf {
     let base = central_root
         .parent()
         .unwrap_or(central_root)
         .join("backup")
         .join("stale-copies");
     base.join(sanitize_component(skill_name))
+        .join(sanitize_component(tool))
+        .join(sanitize_component(target_id))
+        .join(format!("{}-{}", now_ms(), uuid::Uuid::new_v4()))
 }
 
 fn sanitize_component(name: &str) -> String {

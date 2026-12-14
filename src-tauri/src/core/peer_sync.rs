@@ -30,7 +30,7 @@ const IGNORED_SUFFIXES: &[&str] = &[
 const IGNORED_NAMES: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 
 /// 判断一个相对路径是否该被忽略
-fn is_ignored_rel(rel: &str) -> bool {
+pub(crate) fn is_ignored_rel(rel: &str) -> bool {
     if rel.starts_with(".git/") || rel.contains("__pycache__") || rel.contains(".pytest_cache") {
         return true;
     }
@@ -99,15 +99,20 @@ pub enum ReconcileOutcome {
 /// 「不一致」——轻则每轮都判冲突，重则把某份副本的私有配置铺到别人家去。
 /// `snapshot_with_time`（版本字母表）早就是这个口径，这里必须对齐。
 fn snapshot(root: &Path) -> Snapshot {
+    checked_snapshot(root).unwrap_or_default()
+}
+
+fn checked_snapshot(root: &Path) -> Result<Snapshot> {
     let mut out = Snapshot::new();
     if !root.is_dir() {
-        return out;
+        return Ok(out);
     }
     let ignore_rules = crate::core::content_hash::load_ignore_patterns(root);
     for entry in walkdir::WalkDir::new(root)
         .into_iter()
-        .filter_map(|e| e.ok())
+        .filter_entry(|e| !crate::core::content_hash::is_entry_ignored(root, e, &ignore_rules))
     {
+        let entry = entry?;
         if !entry.file_type().is_file() {
             continue;
         }
@@ -123,16 +128,12 @@ fn snapshot(root: &Path) -> Snapshot {
         if crate::core::content_hash::is_rel_ignored(&rel, &file_name, &ignore_rules) {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
+        let meta = entry.metadata()?;
         if meta.len() > MAX_FILE_BYTES {
             log::warn!("peer_sync: 跳过超大文件 {rel}（{} KB）", meta.len() / 1024);
             continue;
         }
-        let Ok(bytes) = std::fs::read(entry.path()) else {
-            continue;
-        };
+        let bytes = std::fs::read(entry.path())?;
         let mut hasher = Sha256::new();
         hasher.update(&bytes);
         out.insert(
@@ -140,7 +141,7 @@ fn snapshot(root: &Path) -> Snapshot {
             (format!("{:x}", hasher.finalize()), bytes.len() as i64),
         );
     }
-    out
+    Ok(out)
 }
 
 /// 整个目录的指纹：把每个文件的相对路径和 hash 串起来再哈希一次
@@ -162,6 +163,10 @@ fn pending_slots() -> &'static std::sync::Mutex<std::collections::HashMap<String
         std::sync::Mutex<std::collections::HashMap<String, String>>,
     > = std::sync::OnceLock::new();
     PENDING.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn is_pending(id: &str) -> bool {
+    pending_slots().lock().is_ok_and(|map| map.contains_key(id))
 }
 
 fn baseline_map(store: &SkillStore, skill_id: &str) -> Snapshot {
@@ -279,13 +284,27 @@ pub fn reconcile_skill(
     skill: &SkillRecord,
     require_stable: bool,
 ) -> Result<ReconcileOutcome> {
-    let baseline = baseline_map(store, &skill.id);
+    // CLI and GUI keep their existing confirmation policy. Consume old pending
+    // evidence even on conflicts, unchanged inputs and failed reads.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("sync lock poisoned"))?;
+    let previous = pending_slots()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("pending lock poisoned"))?
+        .remove(&skill.id);
+    let baseline: Snapshot = store
+        .get_skill_baseline(&skill.id)?
+        .into_iter()
+        .map(|(path, hash, size)| (path, (hash, size)))
+        .collect();
     let targets = store.list_skill_targets(&skill.id)?;
 
     let mut peers: Vec<(String, PathBuf, Snapshot)> = Vec::new();
     for target in &targets {
         let path = PathBuf::from(&target.target_path);
-        let snap = snapshot(&path);
+        let snap = checked_snapshot(&path)?;
         if snap.is_empty() {
             continue;
         }
@@ -309,7 +328,7 @@ pub fn reconcile_skill(
     if !skill.central_path.trim().is_empty() && central.is_dir() {
         let already = peers.iter().any(|(_, path, _)| path == &central);
         if !already {
-            let snap = snapshot(&central);
+            let snap = checked_snapshot(&central)?;
             if snap.len() > MAX_FILES_PER_SKILL {
                 log::warn!(
                     "[peer_sync] {} 的母库有 {} 个文件，超过上限 {}，跳过自动同步",
@@ -381,6 +400,12 @@ pub fn reconcile_skill(
 
     // 只剩一个版本：先确认它不是「回滚」，再确认它已经稳定
     let (from_label, src_path, src_snap) = edited[0].clone();
+    if require_stable
+        && baseline.keys().any(|p| p.eq_ignore_ascii_case("SKILL.md"))
+        && !src_snap.keys().any(|p| p.eq_ignore_ascii_case("SKILL.md"))
+    {
+        anyhow::bail!("missing SKILL.md in {from_label}");
+    }
     let candidate_fp = snapshot_fingerprint(&src_snap);
 
     // 命中历史上出现过的版本 → 这是回滚，不是新编辑，绝不扩散
@@ -396,24 +421,31 @@ pub fn reconcile_skill(
     }
 
     // 二次确认：同一个指纹要连续两轮都看到才动手，避免扩散写了一半的内容
-    if require_stable {
-        let mut slots = pending_slots()
+    if require_stable && previous.as_ref() != Some(&candidate_fp) {
+        pending_slots()
             .lock()
-            .map_err(|_| anyhow::anyhow!("pending lock poisoned"))?;
-        match slots.get(&skill.id) {
-            Some(previous) if previous == &candidate_fp => {
-                slots.remove(&skill.id);
-            }
-            _ => {
-                slots.insert(skill.id.clone(), candidate_fp.clone());
-                log::info!(
-                    "[peer_sync] {} 待确认（{} 偏离，等下一轮复核）",
-                    skill.name,
-                    from_label
-                );
-                return Ok(ReconcileOutcome::NoChange);
-            }
+            .map_err(|_| anyhow::anyhow!("pending lock poisoned"))?
+            .insert(skill.id.clone(), candidate_fp);
+        log::info!("[peer_sync] {} 待稳定复核", skill.name);
+        return Ok(ReconcileOutcome::NoChange);
+    }
+    // Do not advance the baseline if a copy fails. Otherwise an old target
+    // looks like a rollback on the next pass and can never catch up.
+    let mut updated = Vec::new();
+    for (label, path, snap) in &peers {
+        if snap == &src_snap {
+            continue;
         }
+        anyhow::ensure!(
+            checked_snapshot(path)? == *snap && checked_snapshot(&src_path)? == src_snap,
+            "peer changed during sync: {label}"
+        );
+        sync_dir_copy_with_overwrite(&src_path, path, true)?;
+        anyhow::ensure!(
+            checked_snapshot(path)? == src_snap,
+            "verification failed: {label}"
+        );
+        updated.push(label.clone());
     }
     // 旧基线先进历史，供下一轮识别「回滚」
     let old_fp = snapshot_fingerprint(&baseline);
@@ -426,16 +458,6 @@ pub fn reconcile_skill(
     store.replace_skill_baseline(&skill.id, &entries)?;
     let _ = store.push_baseline_history(&skill.id, &candidate_fp, 5);
 
-    let mut updated = Vec::new();
-    for (label, path, snap) in &peers {
-        if snap == &src_snap {
-            continue;
-        }
-        match sync_dir_copy_with_overwrite(&src_path, path, true) {
-            Ok(_) => updated.push(label.clone()),
-            Err(err) => log::warn!("peer sync to {label} failed: {err:#}"),
-        }
-    }
     Ok(ReconcileOutcome::Adopted {
         from: from_label,
         updated,

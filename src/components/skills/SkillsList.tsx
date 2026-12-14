@@ -123,7 +123,9 @@ const SkillsList = ({
             <div className="banner-content">
               <div className="banner-title">{t('discoveredTitle')}</div>
               <div className="banner-subtitle">
-                {t('discoveredCount', { count: plan.groups.length })}
+                {t('discoveredCount', { count: plan.groups.length })}{' '}
+                {plan.groups.slice(0, 5).map((g) => g.name).join(' · ')}
+                {plan.groups.length > 5 ? ' …' : ''}
               </div>
             </div>
           </div>

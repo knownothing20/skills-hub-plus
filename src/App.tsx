@@ -125,7 +125,6 @@ function App() {
     refreshStaleMirrors,
     autoRefreshEnabled,
     setAutoRefresh: setStaleAutoRefresh,
-    runStartupRefresh,
     refreshOne: refreshStaleOne,
     refreshStaleStatus,
   } = useStaleCopies()
@@ -434,13 +433,13 @@ function App() {
     }
   }, [isTauri, managedSkills])
 
-  // Keep health badges fresh after every managed-skills reload (sync, delete,
-  // import, ... all end with loadManagedSkills).
+  // One refresh per changed list. The Rust worker alone performs startup writes.
   useEffect(() => {
-    if (!isTauri) return
+    if (!isTauri || managedSkills.length === 0) return
     void refreshLibraryHealth()
     void refreshStaleStatus()
-  }, [isTauri, managedSkills, refreshLibraryHealth, refreshStaleStatus])
+    void refreshStaleMirrors()
+  }, [isTauri, managedSkills, refreshLibraryHealth, refreshStaleStatus, refreshStaleMirrors])
 
   // 「落后」和版本字母都是扫盘得出的，而盘上的东西会被别的软件改（用户在
   // Codex 里存一下文件、技能自己写日志），本进程完全看不见这些变化。只在
@@ -455,18 +454,23 @@ function App() {
   // 必须同一时刻取快照，否则永远可能自相矛盾。
   useEffect(() => {
     if (!isTauri) return
+    let timer: number | undefined
     const rescan = () => {
+      window.clearTimeout(timer)
       if (document.visibilityState !== 'visible') return
-      void refreshLibraryHealth()
-      void refreshStaleStatus()
-      void refreshStaleMirrors()
-      invokeTauri<Record<string, Record<string, string>>>('get_peer_version_map')
-        .then((map) => setPeerVersionLabels(map || {}))
-        .catch(() => {})
+      timer = window.setTimeout(() => {
+        void refreshLibraryHealth()
+        void refreshStaleStatus()
+        void refreshStaleMirrors()
+        invokeTauri<Record<string, Record<string, string>>>('get_peer_version_map')
+          .then((map) => setPeerVersionLabels(map || {}))
+          .catch(() => {})
+      }, 400)
     }
     window.addEventListener('focus', rescan)
     document.addEventListener('visibilitychange', rescan)
     return () => {
+      window.clearTimeout(timer)
       window.removeEventListener('focus', rescan)
       document.removeEventListener('visibilitychange', rescan)
     }
@@ -773,6 +777,7 @@ function App() {
 
   const {
     plan,
+    candidates,
     selected,
     variantChoice,
     showImportModal,
@@ -913,47 +918,6 @@ function App() {
       t,
     ],
   )
-
-  useEffect(() => {
-    if (!isTauri) return
-    let cancelled = false
-    void (async () => {
-      const result = await runStartupRefresh()
-      if (cancelled || !result) return
-      if (result.refreshed > 0) {
-        toast.success(
-          t('stale.startupRefreshed', { count: result.refreshed }),
-          { duration: 4000 },
-        )
-        await loadManagedSkills()
-        void refreshLibraryHealth()
-        // 启动刷新已经改写了副本内容，版本字母若不重算，卡片上仍挂着刷新前的
-        // 字母/角标，跟「已同步」的提示自相矛盾。
-        invokeTauri<Record<string, Record<string, string>>>('get_peer_version_map')
-          .then((map) => setPeerVersionLabels(map || {}))
-          .catch(() => {})
-      } else if (result.remaining === 0 && result.stale_mirrors === 0) {
-        // 副本与母库都一致时才说「全部同步」
-        toast.success(t('stale.startupAllGood'), { duration: 3000 })
-      }
-      if (result.stale_mirrors > 0) {
-        toast.warning(
-          t('stale.mirrorsStartup', { count: result.stale_mirrors }),
-          { description: t('stale.mirrorsHint'), duration: 6000 },
-        )
-      }
-      if (result.remaining > 0) {
-        toast.warning(t('stale.startupRemaining', { count: result.remaining }), {
-          description: t('stale.startupRemainingHint'),
-          duration: 6000,
-        })
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isTauri])
 
   const toolOptionsWithCounts = useMemo(() => {
     return installedTools.map((tool) => {
@@ -1567,7 +1531,7 @@ function App() {
               peerVersionLabels={peerVersionLabels}
               staleMirrorNames={staleMirrorNames}
               onRefreshMirror={handleRefreshMirror}
-              plan={plan}
+              plan={candidates ?? plan}
               visibleSkills={visibleSkills}
               installedTools={installedTools}
               toolCounts={toolCountsByToolId}

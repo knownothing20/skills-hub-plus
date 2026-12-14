@@ -145,3 +145,33 @@ pub async fn import_existing_skill(
     .map_err(|err| err.to_string())?
     .map_err(format_anyhow_error)
 }
+
+#[tauri::command]
+pub async fn get_local_candidates(
+    store: State<'_, SkillStore>,
+    verify: bool,
+) -> Result<OnboardingPlan, String> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<_> {
+        use crate::core::onboarding::{live_roots, local_candidates};
+        let mut plan = local_candidates(&store, &live_roots(&store)?)?;
+        if verify {
+            for group in &mut plan.groups {
+                if group.variants.len() < 2 {
+                    continue;
+                }
+                for variant in &mut group.variants {
+                    variant.fingerprint = Some(crate::core::content_hash::hash_dir(&variant.path)?);
+                }
+                group.has_conflict = group
+                    .variants
+                    .windows(2)
+                    .any(|p| p[0].fingerprint != p[1].fingerprint);
+            }
+        }
+        Ok(plan)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(format_anyhow_error)
+}

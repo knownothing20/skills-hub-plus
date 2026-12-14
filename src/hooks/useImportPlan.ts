@@ -45,6 +45,7 @@ export function useImportPlan({
 }: UseImportPlanProps) {
   const { t } = useTranslation()
 
+  const [candidates, setCandidates] = useState<OnboardingPlan | null>(null)
   const [plan, setPlan] = useState<OnboardingPlan | null>(null)
   const [selected, setSelected] = useState<Record<string, boolean>>({})
   const [variantChoice, setVariantChoice] = useState<Record<string, string>>({})
@@ -73,14 +74,16 @@ export function useImportPlan({
   }, [])
 
   const loadPlan = useCallback(
-    async (showLoading = true) => {
+    async (showLoading = true, local = false) => {
       if (showLoading) {
         setLoading(true)
         setLoadingStartAt(Date.now())
       }
       setError(null)
       try {
-        const result = await invokeTauri<OnboardingPlan>('get_onboarding_plan')
+        const result = local
+          ? await invokeTauri<OnboardingPlan>('get_local_candidates', { verify: true })
+          : await invokeTauri<OnboardingPlan>('get_onboarding_plan')
         setPlan(result)
         const defaultSelected: Record<string, boolean> = {}
         const defaultChoice: Record<string, string> = {}
@@ -109,11 +112,33 @@ export function useImportPlan({
 
   const reloadPlanQuietly = useCallback(() => loadPlan(false), [loadPlan])
 
-  // 启动时不再自动扫描本机其它 AI 工具的技能目录。
-  // 这里原本有个 setTimeout(..., 4000) 在每次启动时无条件扫一遍：会遍历 55 个
-  // 工具适配器的探测路径，对命中的每个技能目录整目录算 SHA256 指纹。扫描是只读的
-  // （不写任何其它软件目录），但纯属开机 IO 开销且用户完全无感知，所以改成只在
-  // 用户主动点「扫描本机技能」时才执行。
+  // Only update the banner. An open import dialog keeps its own snapshot and selection.
+  useEffect(() => {
+    if (!isTauri || showImportModal) return
+    let cancelled = false
+    let epoch = 0
+    let unlisten: (() => void) | undefined
+    const refresh = async () => {
+      const ticket = ++epoch
+      try {
+        const result = await invokeTauri<OnboardingPlan>('get_local_candidates', { verify: false })
+        if (!cancelled && ticket === epoch) setCandidates(result)
+      } catch (err) {
+        console.warn(err)
+      }
+    }
+    void listen('local-candidates-changed', () => void refresh()).then((fn) => {
+      if (cancelled) fn()
+      else {
+        unlisten = fn
+        void refresh()
+      }
+    })
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [showImportModal, plan, loadManagedSkills])
 
   const handleToggleGroup = useCallback((groupName: string, checked: boolean) => {
     setSelected((prev) => ({
@@ -130,15 +155,9 @@ export function useImportPlan({
   }, [])
 
   const handleReviewImport = useCallback(async () => {
-    if (plan) {
-      setShowImportModal(true)
-      return
-    }
-    const result = await loadPlan()
-    if (result) {
-      setShowImportModal(true)
-    }
-  }, [loadPlan, plan])
+    const result = await loadPlan(true, candidates !== null)
+    if (result?.groups.length) setShowImportModal(true)
+  }, [loadPlan, candidates])
 
   const handleCloseImport = useCallback(() => {
     if (!loading) setShowImportModal(false)
@@ -349,6 +368,7 @@ export function useImportPlan({
   )
 
   return {
+    candidates,
     plan,
     setPlan,
     selected,
