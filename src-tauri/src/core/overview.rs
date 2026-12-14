@@ -2,6 +2,7 @@
 //! paths can read this cache. Each GUI refresh uses one set of directory facts.
 use super::{
     content_hash::{is_entry_ignored, load_ignore_patterns},
+    index_file,
     library_health::{self, LibraryHealthReport},
     mirror_check::{StaleMirror, MTIME_TOLERANCE_MS},
     peer_sync,
@@ -52,7 +53,10 @@ impl Budget {
     }
 }
 
+type FileMap = BTreeMap<String, FileStamp>;
+#[derive(serde::Serialize, serde::Deserialize)]
 struct FileStamp {
+    changed: Option<i64>,
     len: u64,
     modified: SystemTime,
     hash: [u8; 32],
@@ -66,7 +70,7 @@ struct Root {
 }
 
 impl Root {
-    fn scan(path: &Path, old: Option<&Self>, budget: &mut Budget) -> Result<Self> {
+    fn scan(path: &Path, old: Option<&FileMap>, budget: &mut Budget) -> Result<Self> {
         let mut files = BTreeMap::new();
         let mut dirs = BTreeSet::new();
         let rules = load_ignore_patterns(path);
@@ -87,13 +91,23 @@ impl Root {
             let meta = entry.metadata()?;
             let len = meta.len();
             let modified = meta.modified()?;
-            let hash = match old.and_then(|r| r.files.get(&rel)) {
-                Some(stamp) if stamp.len == len && stamp.modified == modified => stamp.hash,
+            let changed = index_file::changed(entry.path(), &meta);
+            let hash = match old.and_then(|r| r.get(&rel)) {
+                Some(stamp)
+                    if changed.is_some()
+                        && stamp.changed == changed
+                        && stamp.len == len
+                        && stamp.modified == modified =>
+                {
+                    stamp.hash
+                }
                 _ => {
                     let digest = budget.read(entry.path())?;
                     let after = entry.path().metadata()?;
                     anyhow::ensure!(
-                        after.len() == len && after.modified()? == modified,
+                        after.len() == len
+                            && after.modified()? == modified
+                            && index_file::changed(entry.path(), &after) == changed,
                         "file changed during overview scan"
                     );
                     digest
@@ -102,6 +116,7 @@ impl Root {
             files.insert(
                 rel,
                 FileStamp {
+                    changed,
                     len,
                     modified,
                     hash,
@@ -175,7 +190,7 @@ struct Changes {
 }
 #[derive(Default)]
 pub struct OverviewCache {
-    data: Mutex<HashMap<PathBuf, Root>>,
+    data: Mutex<Option<HashMap<PathBuf, Root>>>,
     changes: Mutex<Changes>,
 }
 impl OverviewCache {
@@ -198,7 +213,7 @@ impl OverviewCache {
         check: bool,
     ) -> Result<Overview> {
         let start = Instant::now();
-        let mut roots = self
+        let mut data = self
             .data
             .lock()
             .map_err(|_| anyhow::anyhow!("overview lock"))?;
@@ -208,13 +223,28 @@ impl OverviewCache {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("change lock"))?,
         );
-        if force || changes.reset {
+        let disk = store.db_path().with_file_name("overview-v1.cache");
+        let reset = force || changes.reset;
+        // Restore only per-file hints, never prior verdicts or directory facts.
+        // The registry below is the sole source of paths to visit.
+        let mut saved: HashMap<PathBuf, FileMap> = if data.is_none() && !reset {
+            index_file::load(&disk).unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
+        let roots = data.get_or_insert_with(HashMap::new);
+        let mut changed = reset;
+        if reset {
             roots.clear();
         }
         let mut touched = BTreeSet::new();
         for path in changes.paths {
             for parent in path.ancestors() {
+                if saved.remove(parent).is_some() {
+                    changed = true;
+                }
                 if let Some(root) = roots.get_mut(parent) {
+                    changed = true;
                     touched.insert(parent.to_owned());
                     let relative = path
                         .strip_prefix(parent)?
@@ -248,13 +278,15 @@ impl OverviewCache {
         for target in by_skill.values().flatten() {
             needed.insert(PathBuf::from(&target.target_path));
         }
+        let before = roots.len();
         roots.retain(|p, _| needed.contains(p));
+        changed |= before != roots.len();
         let mut budget = Budget::default();
         let mut walked = 0;
         let mut errors = BTreeSet::new();
         for path in needed {
             if !path.is_dir() {
-                roots.remove(&path);
+                changed |= roots.remove(&path).is_some();
                 continue;
             }
             if !check
@@ -266,13 +298,17 @@ impl OverviewCache {
                 continue;
             }
             walked += 1;
-            match Root::scan(&path, roots.get(&path), &mut budget) {
+            let previous = saved.remove(&path);
+            let old = roots.get(&path).map(|r| &r.files).or(previous.as_ref());
+            match Root::scan(&path, old, &mut budget) {
                 Ok(next) => {
+                    changed |= old.is_none_or(|f| f.len() != next.files.len());
                     roots.insert(path, next);
                 }
                 Err(e) => {
                     log::warn!("[overview] incomplete read: {e}");
                     roots.remove(&path);
+                    changed = true;
                     errors.insert(path);
                 }
             }
@@ -347,6 +383,10 @@ impl OverviewCache {
             retained += r.files.len();
             true
         });
+        if changed || budget.files > 0 || !saved.is_empty() {
+            let snapshot: BTreeMap<_, _> = roots.iter().map(|(path, r)| (path, &r.files)).collect();
+            index_file::save(&disk, &snapshot);
+        }
         log::info!(
             "[overview] dirs={walked} files={} bytes={} elapsed_ms={}",
             budget.files,
@@ -424,11 +464,22 @@ mod tests {
         let first = cache.report(&store, tmp.path(), false, false).unwrap();
         assert_eq!((first.files_read, first.bytes_read), (3, 12));
         assert!(first.copies.is_empty() && first.versions.is_empty());
+        let reopen = || {
+            OverviewCache::default()
+                .report(&store, tmp.path(), false, false)
+                .unwrap()
+        };
+        let restored = reopen();
+        assert_eq!((restored.files_read, restored.bytes_read), (0, 0));
+        fs::write(tmp.path().join("overview-v1.cache"), "corrupt").unwrap();
+        assert_eq!(reopen().files_read, 3);
+        assert_eq!(reopen().files_read, 0);
         fs::write(copy.join("local/state"), "changed").unwrap();
         let warm = cache.report(&store, tmp.path(), false, true).unwrap();
         assert_eq!(warm.files_read, 0);
         let file = copy.join("SKILL.md");
         let original = file.metadata().unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
         fs::write(&file, "edit").unwrap();
         fs::File::options()
             .write(true)
@@ -436,6 +487,8 @@ mod tests {
             .unwrap()
             .set_modified(original)
             .unwrap();
+        // Offline same-size edit with the old write time restored.
+        assert_eq!(reopen().files_read, 1);
         cache.invalidate(&BTreeSet::from([file]), false);
         let changed = cache.report(&store, tmp.path(), false, false).unwrap();
         assert_eq!(changed.files_read, 1);

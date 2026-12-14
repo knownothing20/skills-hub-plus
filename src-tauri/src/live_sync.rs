@@ -1,7 +1,7 @@
 //! Bounded event queue, debounced peer reconciliation and metadata-only audit.
 //! The filesystem is authoritative. Notifications are hints, never copy orders.
 use crate::core::{
-    content_hash, onboarding,
+    content_hash, index_file, library_health, onboarding,
     peer_sync::{self, ReconcileOutcome},
     skill_store::{SkillRecord, SkillStore},
     stale_copies,
@@ -50,11 +50,13 @@ impl Index {
             index.roots.insert(root.clone());
             index.discovery.insert(key(root));
         }
+        let targets = library_health::grouped_targets(store)?;
         for skill in skills {
-            let paths = store
-                .list_skill_targets(&skill.id)?
+            let paths = targets
+                .get(&skill.id)
                 .into_iter()
-                .map(|t| PathBuf::from(t.target_path))
+                .flatten()
+                .map(|t| PathBuf::from(&t.target_path))
                 .chain(std::iter::once(PathBuf::from(&skill.central_path)));
             for path in paths.filter(|p| p.is_absolute()) {
                 // Watch skill roots, never entire drives or unrelated project parents.
@@ -117,7 +119,8 @@ impl Index {
 
 // Audit stamps are invalidation hints only. Actual decisions always compare
 // content and history, including edits that preserve size and modification time.
-fn stamp(root: &Path) -> u64 {
+fn stamp(root: &Path) -> (u64, bool) {
+    let mut complete = true;
     let rules = content_hash::load_ignore_patterns(root);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     rules.hash(&mut h);
@@ -125,28 +128,80 @@ fn stamp(root: &Path) -> u64 {
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|e| !content_hash::is_entry_ignored(root, e, &rules))
-        .flatten()
     {
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
         if entry.file_type().is_file() {
             entry.path().hash(&mut h);
             if let Ok(m) = entry.metadata() {
                 m.len().hash(&mut h);
                 m.modified().ok().hash(&mut h);
+                let change = index_file::changed(entry.path(), &m);
+                complete &= change.is_some();
+                change.hash(&mut h);
+            } else {
+                complete = false;
             }
         }
     }
-    h.finish()
+    (h.finish(), complete)
+}
+
+type Clean = BTreeMap<String, (u64, u64)>;
+fn epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 #[derive(Default)]
 struct State {
-    stamps: BTreeMap<String, u64>,
+    stamps: BTreeMap<String, (u64, bool)>,
+    clean: Clean,
     conflicts: BTreeSet<String>,
     retry: BTreeSet<String>,
     failed: BTreeSet<String>,
     candidates: Vec<(String, PathBuf)>,
 }
 impl State {
+    // Only skip startup work for a previously clean *whole* peer set.
+    // No snapshot from disk is ever used to choose the winning copy.
+    fn fingerprint(&self, index: &Index, id: &str) -> Option<u64> {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut any = false;
+        for (path, (_, owner)) in &index.paths {
+            if owner != id {
+                continue;
+            }
+            any = true;
+            let &(digest, true) = self.stamps.get(path)? else {
+                return None;
+            };
+            path.hash(&mut h);
+            digest.hash(&mut h);
+        }
+        any.then(|| h.finish())
+    }
+
+    fn restore(&mut self, file: &Path, index: &Index, dirty: &mut BTreeSet<String>) {
+        let now = epoch();
+        let mut clean: Clean = index_file::load(file).unwrap_or_default();
+        clean.retain(|id, (digest, at)| {
+            now.checked_sub(*at).is_some_and(|age| age < 86400)
+                && self.fingerprint(index, id) == Some(*digest)
+        });
+        dirty.retain(|id| !clean.contains_key(id));
+        log::info!(
+            "[live] startup verified={} recheck={}",
+            clean.len(),
+            dirty.len()
+        );
+        self.clean = clean;
+    }
+
     fn audit(&mut self, index: &Index, dirty: &mut BTreeSet<String>) {
         self.stamps.retain(|path, _| index.paths.contains_key(path));
         for (path, (root, id)) in &index.paths {
@@ -189,7 +244,8 @@ impl State {
         store: &SkillStore,
         skills: &[SkillRecord],
         dirty: &BTreeSet<String>,
-    ) {
+    ) -> BTreeSet<String> {
+        let mut verified = BTreeSet::new();
         let before = self.conflicts.clone();
         self.conflicts
             .retain(|id| skills.iter().any(|s| &s.id == id));
@@ -221,6 +277,9 @@ impl State {
                         self.retry.insert(id.clone());
                     } else {
                         self.conflicts.remove(id);
+                        if matches!(outcome, ReconcileOutcome::NoChange) {
+                            verified.insert(id.clone());
+                        }
                     }
                     if let ReconcileOutcome::Adopted { from, updated } = outcome {
                         adopted += 1;
@@ -250,6 +309,7 @@ impl State {
                 self.conflicts.len()
             );
         }
+        verified
     }
 }
 
@@ -284,6 +344,7 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
     let mut next_audit = Instant::now();
     let mut retry_at = None;
     let mut flush_at = None;
+    let checkpoint = store.db_path().with_file_name("live-v1.cache");
     let mut initial = true;
     let mut sources = Vec::new();
     loop {
@@ -355,6 +416,9 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
         }
         if audit {
             state.audit(&index, &mut dirty);
+            if initial && !lost {
+                state.restore(&checkpoint, &index, &mut dirty);
+            }
             if lost {
                 dirty.extend(skills.iter().map(|s| s.id.clone()));
             }
@@ -376,7 +440,13 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
         }
         initial = false;
         if !dirty.is_empty() {
-            state.sync(&app, &store, &skills, &dirty);
+            let verified = state.sync(&app, &store, &skills, &dirty);
+            let mut stable = BTreeMap::new();
+            for id in verified {
+                if let Some(digest) = state.fingerprint(&index, &id) {
+                    stable.insert(id, digest);
+                }
+            }
             // Refresh the badges even for a same-mtime edit or a reverted conflict.
             // Never create a WebView just to display a notification.
             if !app.webview_windows().is_empty() {
@@ -386,6 +456,18 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
                 if dirty.contains(id) {
                     state.stamps.insert(path.clone(), stamp(root));
                 }
+            }
+            let before = state.clean.clone();
+            state
+                .clean
+                .retain(|id, _| !dirty.contains(id) && skills.iter().any(|s| &s.id == id));
+            for (id, digest) in stable {
+                if state.fingerprint(&index, &id) == Some(digest) {
+                    state.clean.insert(id, (digest, epoch()));
+                }
+            }
+            if before != state.clean {
+                index_file::save(&checkpoint, &state.clean);
             }
             dirty.clear();
             if !state.retry.is_empty() && retry_at.is_none() {
@@ -414,6 +496,19 @@ mod tests {
         let mut state = State::default();
         state.audit(&index, &mut dirty);
         assert_eq!(dirty.len(), 2);
+        let checkpoint = tmp.path().join("live-v1.cache");
+        let clean: Clean = dirty
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    (state.fingerprint(&index, id).unwrap(), epoch()),
+                )
+            })
+            .collect();
+        index_file::save(&checkpoint, &clean);
+        state.restore(&checkpoint, &index, &mut dirty);
+        assert!(dirty.is_empty());
         dirty.clear();
         state.audit(&index, &mut dirty);
         assert!(dirty.is_empty());
@@ -426,5 +521,13 @@ mod tests {
         std::fs::write(tmp.path().join("b/new.md"), "new").unwrap();
         state.audit(&index, &mut dirty);
         assert_eq!(dirty, BTreeSet::from(["b".to_string()]));
+        let mut restarted = State::default();
+        restarted.audit(&index, &mut dirty);
+        restarted.restore(&checkpoint, &index, &mut dirty);
+        assert_eq!(dirty, BTreeSet::from(["b".to_string()]));
+        std::fs::write(&checkpoint, "bad").unwrap();
+        dirty.insert("a".to_string());
+        restarted.restore(&checkpoint, &index, &mut dirty);
+        assert_eq!(dirty.len(), 2);
     }
 }

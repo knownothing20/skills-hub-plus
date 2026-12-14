@@ -8,6 +8,7 @@ pub mod featured_skills;
 pub mod git_fetcher;
 pub mod github_download;
 pub mod github_search;
+pub(crate) mod index_file;
 pub mod installer;
 pub mod library_health;
 pub mod migration;
