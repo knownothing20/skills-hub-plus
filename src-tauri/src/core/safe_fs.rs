@@ -471,7 +471,7 @@ pub fn publish_staged_entry_no_replace(root: &Path, staged: &Path, live: &Path) 
 }
 
 #[cfg(target_os = "macos")]
-fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(super) fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::raw::{c_char, c_int};
     use std::os::unix::ffi::OsStrExt;
@@ -498,7 +498,7 @@ fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(super) fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::raw::{c_char, c_int};
     use std::os::unix::ffi::OsStrExt;
@@ -540,7 +540,7 @@ fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(super) fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(destination).is_ok() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
@@ -553,7 +553,7 @@ fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn rename_no_replace(_source: &Path, _destination: &Path) -> std::io::Result<()> {
+pub(super) fn rename_no_replace(_source: &Path, _destination: &Path) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "atomic no-replace rename is unsupported on this platform",

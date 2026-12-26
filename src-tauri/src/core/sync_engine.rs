@@ -40,8 +40,19 @@ pub fn sync_dir_copy_with_overwrite(
             let (staged_dir, moved) = preserve_private_entries(target, &rules)?;
             staging = staged_dir;
             preserved = moved;
-            trashed_previous = move_sync_target_to_trash(target)
-                .with_context(|| format!("move existing target to Trash {:?}", target))?;
+            trashed_previous = match move_sync_target_to_trash(target) {
+                Ok(receipt) => receipt,
+                Err(err) => {
+                    // A locked target may be retried. Never strand its private
+                    // files in the staging directory on the first attempt.
+                    if target.is_dir() {
+                        undo_preservation(&preserved, staging.as_deref())
+                            .with_context(|| format!("restoring private entries after {err:#}"))?;
+                    }
+                    return Err(err)
+                        .with_context(|| format!("move existing target to Trash {:?}", target));
+                }
+            };
         } else {
             anyhow::bail!("target already exists: {:?}", target);
         }
@@ -180,6 +191,24 @@ fn rollback_sync_failure<T>(
 /// 暂存目录（可能为空）与 (原位路径, 暂存路径) 列表。
 type PreservedEntries = (Option<PathBuf>, Vec<(PathBuf, PathBuf)>);
 
+// Until the old directory has been replaced, a new entry at the original
+// location belongs to another writer. Do not overwrite it during rollback.
+fn undo_preservation(moved: &[(PathBuf, PathBuf)], staging: Option<&Path>) -> Result<()> {
+    let mut failure = None;
+    for (original, staged) in moved {
+        if let Err(e) = super::safe_fs::rename_no_replace(staged, original) {
+            failure = Some(anyhow::anyhow!("private entry retained at {staged:?}: {e}"));
+        }
+    }
+    if let Some(err) = failure {
+        return Err(err);
+    }
+    if let Some(dir) = staging {
+        let _ = std::fs::remove_dir(dir);
+    }
+    Ok(())
+}
+
 /// 把目标目录里的「本地私有内容」挪到同级暂存目录，等整目录替换完成后再搬回。
 ///
 /// 只处理顶层条目：忽略规则里 `local` 这样的名字同时命中 `local/**`，
@@ -209,9 +238,12 @@ fn preserve_private_entries(target: &Path, rules: &[String]) -> Result<Preserved
         if let Some(dir) = to.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::rename(&from, &to).with_context(|| {
-            format!("preserve private entry {from:?} while replacing the target")
-        })?;
+        if let Err(err) = std::fs::rename(&from, &to) {
+            undo_preservation(&moved, Some(&staging))?;
+            return Err(err).with_context(|| {
+                format!("preserve private entry {from:?} while replacing the target")
+            });
+        }
         moved.push((from, to));
     }
 

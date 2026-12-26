@@ -1,6 +1,6 @@
 [package]
 name = "skills-hub"
-version = "2.0.15"
+version = "2.0.16"
 description = "A security-hardened desktop app for managing Agent Skills"
 authors = ["mcncarl and Skills Hub contributors"]
 license = "MIT"
@@ -43,6 +43,7 @@ plist = "1.8"
 rusqlite = { version = "0.31", features = ["bundled"] }
 dirs = "5.0"
 walkdir = "2.5"
+tempfile = "3"
 sha2 = "0.10"
 hex = "0.4"
 git2 = { version = "0.19", features = ["vendored-openssl"] }
@@ -64,7 +65,6 @@ same-file = "1"
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
-tempfile = "3"
 mockito = "1"
 
 [profile.release]

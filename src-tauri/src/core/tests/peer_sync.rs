@@ -66,6 +66,147 @@ fn read_body(dir: &Path) -> String {
     fs::read_to_string(dir.join("SKILL.md")).unwrap()
 }
 
+// The editor is a tool, while the first verified write is the central library.
+fn interrupted(root: &Path, id: &str) -> SkillRecord {
+    let store = make_store(root);
+    let central = root.join("central");
+    let editor = root.join("editor");
+    let locked = root.join("locked");
+    for path in [&central, &editor, &locked] {
+        write_skill(path, "base");
+    }
+    seed_skill(&store, id, &central);
+    seed_target(&store, id, "editor", &editor);
+    seed_target(&store, id, "locked", &locked);
+    let skill = store.get_skill_by_id(id).unwrap().unwrap();
+    reconcile_skill(&store, &skill, false).unwrap();
+    let baseline = store.get_skill_baseline(id).unwrap();
+    write_skill(&editor, "intermediate");
+    let result = super::reconcile_with_copy(&store, &skill, false, |frozen, path| {
+        anyhow::ensure!(path != locked, "locked target");
+        super::sync_dir_copy_with_overwrite(frozen, path, true)?;
+        Ok(())
+    });
+    assert!(result.unwrap_err().to_string().contains("locked target"));
+    assert_eq!(read_body(&central), "intermediate");
+    assert_eq!(read_body(&locked), "base");
+    assert_eq!(store.get_skill_baseline(id).unwrap(), baseline);
+    skill
+}
+
+#[test]
+fn resumes_verified_intermediate_after_reopen_and_more_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let skill = interrupted(root, "resume-verified");
+    let store = make_store(root);
+    let editor = root.join("editor");
+    write_skill(&editor, "final");
+    let run = || reconcile_skill(&store, &skill, true).unwrap();
+    assert!(matches!(run(), ReconcileOutcome::NoChange));
+    assert_eq!(read_body(&root.join("central")), "intermediate");
+    assert!(matches!(run(), ReconcileOutcome::Adopted { from, .. } if from == "editor"));
+    assert_eq!(read_body(&root.join("central")), "final");
+    assert_eq!(read_body(&root.join("locked")), "final");
+    assert!(store
+        .get_setting(&SkillStore::sync_progress_key(&skill.id))
+        .unwrap()
+        .is_none());
+    assert!(matches!(run(), ReconcileOutcome::NoChange));
+}
+
+#[test]
+fn never_overwrites_a_modified_receipt_or_propagates_an_abandoned_copy() {
+    for (id, source, central) in [
+        ("independent-edit", "final", "local work"),
+        ("abandoned-edit", "base", "intermediate"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let skill = interrupted(root, id);
+        let store = make_store(root);
+        write_skill(&root.join("editor"), source);
+        write_skill(&root.join("central"), central);
+        assert!(matches!(
+            reconcile_skill(&store, &skill, true).unwrap(),
+            ReconcileOutcome::Conflict { .. }
+        ));
+        assert_eq!(read_body(&root.join("central")), central);
+        assert_eq!(read_body(&root.join("editor")), source);
+        assert_eq!(read_body(&root.join("locked")), "base");
+    }
+}
+
+#[test]
+fn source_save_during_last_copy_keeps_a_frozen_revision_and_retries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let store = make_store(root);
+    let a = root.join("central");
+    let b = root.join("copy");
+    let id = "save-during-copy";
+    for dir in [&a, &b] {
+        write_skill(dir, "base");
+        fs::write(dir.join(".skillignore"), "local\n").unwrap();
+        fs::create_dir(dir.join("local")).unwrap();
+        fs::write(dir.join("local/private"), dir.to_string_lossy().as_bytes()).unwrap();
+    }
+    seed_skill(&store, id, &a);
+    seed_target(&store, id, "copy", &b);
+    let skill = store.get_skill_by_id(id).unwrap().unwrap();
+    reconcile_skill(&store, &skill, false).unwrap();
+    let baseline = store.get_skill_baseline(id).unwrap();
+    write_skill(&a, "first");
+    let result = super::reconcile_with_copy(&store, &skill, false, |frozen, path| {
+        write_skill(&a, "next");
+        assert!(!frozen.join("local").exists());
+        super::sync_dir_copy_with_overwrite(frozen, path, true)?;
+        Ok(())
+    });
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("before baseline commit"));
+    assert_eq!(read_body(&b), "first");
+    assert_eq!(store.get_skill_baseline(id).unwrap(), baseline);
+    reconcile_skill(&store, &skill, false).unwrap();
+    assert_eq!(read_body(&b), "next");
+    assert_eq!(
+        fs::read_to_string(b.join("local/private")).unwrap(),
+        b.to_string_lossy()
+    );
+}
+
+#[test]
+fn failed_verification_is_not_a_receipt_for_an_independent_edit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let store = make_store(root);
+    let a = root.join("central");
+    let b = root.join("copy");
+    let id = "failed-verification";
+    write_skill(&a, "base");
+    write_skill(&b, "base");
+    seed_skill(&store, id, &a);
+    seed_target(&store, id, "copy", &b);
+    let skill = store.get_skill_by_id(id).unwrap().unwrap();
+    reconcile_skill(&store, &skill, false).unwrap();
+    write_skill(&a, "editor");
+    let result = super::reconcile_with_copy(&store, &skill, false, |_, path| {
+        write_skill(path, "concurrent");
+        Ok(())
+    });
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("verification failed"));
+    assert!(matches!(
+        reconcile_skill(&store, &skill, false).unwrap(),
+        ReconcileOutcome::Conflict { .. }
+    ));
+    assert_eq!(read_body(&b), "concurrent");
+}
+
 /// 三份副本：初始一致 → 两份改成同样内容 → 第三份应被同步 → 再跑一轮不应再变。
 #[test]
 fn identical_drift_propagates_and_does_not_revert_on_second_round() {

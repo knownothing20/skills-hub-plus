@@ -261,21 +261,27 @@ impl State {
                     | ReconcileOutcome::Rollback { .. }
                     | ReconcileOutcome::TooManyFiles { .. },
                 ) => {
+                    self.failed.remove(id);
                     self.conflicts.insert(id.clone());
                     log::warn!("[live] {} requires review", skill.name);
                 }
                 Err(e) => {
-                    self.failed.insert(id.clone());
+                    // One prompt retry for a transient lock or save during copy.
+                    // Retain the failure through stability confirmation so a
+                    // persistent failure falls back to the periodic audit.
+                    if self.failed.insert(id.clone()) {
+                        self.retry.insert(id.clone());
+                    }
                     self.conflicts.insert(id.clone());
                     log::warn!("[live] {} sync failed: {e:#}", skill.name);
                 }
                 Ok(outcome) => {
-                    self.failed.remove(id);
                     if peer_sync::is_pending(id)
                         || matches!(outcome, ReconcileOutcome::Initialized { .. })
                     {
                         self.retry.insert(id.clone());
                     } else {
+                        self.failed.remove(id);
                         self.conflicts.remove(id);
                         if matches!(outcome, ReconcileOutcome::NoChange) {
                             verified.insert(id.clone());

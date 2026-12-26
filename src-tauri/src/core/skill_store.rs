@@ -348,6 +348,10 @@ impl SkillStore {
         })
     }
 
+    pub(crate) fn sync_progress_key(skill_id: &str) -> String {
+        format!("peer_sync_progress_v1:{skill_id}")
+    }
+
     /// 用给定快照整体替换一个技能的基线
     pub fn replace_skill_baseline(
         &self,
@@ -357,6 +361,11 @@ impl SkillStore {
         self.with_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
             tx.execute("DELETE FROM skill_baselines WHERE skill_id = ?1", params![skill_id])?;
+            // A new baseline invalidates all receipts, including after manual adoption.
+            tx.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                params![Self::sync_progress_key(skill_id)],
+            )?;
             {
                 let mut stmt = tx.prepare(
                     "INSERT INTO skill_baselines (skill_id, rel_path, hash, size) VALUES (?1, ?2, ?3, ?4)",

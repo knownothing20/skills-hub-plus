@@ -21,6 +21,26 @@ fn copy_dir_recursive_skips_git_dir() {
 }
 
 #[test]
+fn trash_failure_restores_private_entries_before_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let target = root.path().join("target");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&target).unwrap();
+    fs::write(source.join("SKILL.md"), "new").unwrap();
+    fs::write(target.join("SKILL.md"), "old").unwrap();
+    fs::write(target.join(".skillignore"), "local\n").unwrap();
+    fs::write(target.join("local"), "private").unwrap();
+    // The test Trash must be a directory. A file here simulates refusal.
+    fs::write(root.path().join(".skills-hub-test-trash"), "blocked").unwrap();
+    assert!(sync_dir_copy_with_overwrite(&source, &target, true).is_err());
+    assert_eq!(fs::read(target.join("local")).unwrap(), b"private");
+    assert_eq!(fs::read(target.join(".skillignore")).unwrap(), b"local\n");
+    assert_eq!(fs::read(target.join("SKILL.md")).unwrap(), b"old");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+}
+
+#[test]
 fn failed_copy_overwrite_restores_previous_target() {
     let src_root = tempfile::tempdir().unwrap();
     let missing_source = src_root.path().join("missing-source");

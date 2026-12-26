@@ -278,11 +278,37 @@ pub fn scan_peers(store: &SkillStore, skill: &SkillRecord) -> Result<Vec<PeerSta
 /// 否则「在别的软件改完 skill，回终端收一下」只会把副本之间对齐，母库仍是旧的。
 pub const CENTRAL_LABEL: &str = "母库";
 
+// Only a read-back verified write by this synchronizer is evidence that a
+// divergent peer is an intermediate copy. Never infer this from age or votes.
+#[derive(Serialize, serde::Deserialize)]
+struct SyncProgress {
+    baseline: String,
+    source: PathBuf,
+    verified: BTreeMap<PathBuf, String>,
+}
+
+impl SyncProgress {
+    fn save(&self, store: &SkillStore, key: &str) -> Result<()> {
+        store.set_setting(key, &serde_json::to_string(self)?)
+    }
+}
+
 /// 对一个技能做一次对等同步
 pub fn reconcile_skill(
     store: &SkillStore,
     skill: &SkillRecord,
     require_stable: bool,
+) -> Result<ReconcileOutcome> {
+    reconcile_with_copy(store, skill, require_stable, |source, target| {
+        sync_dir_copy_with_overwrite(source, target, true).map(|_| ())
+    })
+}
+
+fn reconcile_with_copy(
+    store: &SkillStore,
+    skill: &SkillRecord,
+    require_stable: bool,
+    mut copy: impl FnMut(&Path, &Path) -> Result<()>,
 ) -> Result<ReconcileOutcome> {
     // CLI and GUI keep their existing confirmation policy. Consume old pending
     // evidence even on conflicts, unchanged inputs and failed reads.
@@ -374,18 +400,47 @@ pub fn reconcile_skill(
         return Ok(ReconcileOutcome::NoChange);
     }
 
-    let edited: Vec<(String, PathBuf, Snapshot)> = peers
+    let key = SkillStore::sync_progress_key(&skill.id);
+    let old_fp = snapshot_fingerprint(&baseline);
+    let mut progress = store
+        .get_setting(&key)?
+        .filter(|v| !v.is_empty())
+        .map(|v| serde_json::from_str::<SyncProgress>(&v))
+        .transpose()?
+        .filter(|p| p.baseline == old_fp);
+    if let Some(p) = &mut progress {
+        let count = p.verified.len();
+        p.verified.retain(|path, fp| {
+            peers
+                .iter()
+                .any(|(_, current, snap)| current == path && snapshot_fingerprint(snap) == *fp)
+        });
+        if p.verified.len() != count {
+            p.save(store, &key)?;
+        }
+    }
+    let edited: Vec<_> = peers
         .iter()
         .filter(|(_, _, snap)| snap != &baseline)
-        .cloned()
         .collect();
     if edited.is_empty() {
         return Ok(ReconcileOutcome::NoChange);
     }
 
-    // 偏离基线的多个副本内容不一致 → 冲突，不做任何写入
-    let first_snap = &edited[0].2;
-    if edited.iter().any(|(_, _, snap)| snap != first_snap) {
+    // Keep following the original editor across retries, even if a copy that
+    // we updated earlier sorts first. Losing/reverting that editor is ambiguous.
+    let source = match &progress {
+        Some(p) if !p.verified.is_empty() => edited.iter().copied().find(|v| v.1 == p.source),
+        _ => Some(edited[0]),
+    };
+    let Some((from_label, src_path, src_snap)) = source.filter(|src| {
+        edited.iter().all(|(_, path, snap)| {
+            snap == &src.2
+                || progress
+                    .as_ref()
+                    .is_some_and(|p| p.verified.contains_key(path))
+        })
+    }) else {
         let mut changed: BTreeSet<String> = BTreeSet::new();
         for (_, _, snap) in &edited {
             for rel in diff_against(&baseline, snap) {
@@ -396,17 +451,16 @@ pub fn reconcile_skill(
             candidates: edited.iter().map(|(label, _, _)| label.clone()).collect(),
             changed_files: changed.into_iter().collect(),
         });
-    }
+    };
 
     // 只剩一个版本：先确认它不是「回滚」，再确认它已经稳定
-    let (from_label, src_path, src_snap) = edited[0].clone();
     if require_stable
         && baseline.keys().any(|p| p.eq_ignore_ascii_case("SKILL.md"))
         && !src_snap.keys().any(|p| p.eq_ignore_ascii_case("SKILL.md"))
     {
         anyhow::bail!("missing SKILL.md in {from_label}");
     }
-    let candidate_fp = snapshot_fingerprint(&src_snap);
+    let candidate_fp = snapshot_fingerprint(src_snap);
 
     // 命中历史上出现过的版本 → 这是回滚，不是新编辑，绝不扩散
     if let Ok(history) = store.get_baseline_history(&skill.id, 5) {
@@ -416,7 +470,9 @@ pub fn reconcile_skill(
                 skill.name,
                 from_label
             );
-            return Ok(ReconcileOutcome::Rollback { from: from_label });
+            return Ok(ReconcileOutcome::Rollback {
+                from: from_label.clone(),
+            });
         }
     }
 
@@ -431,24 +487,51 @@ pub fn reconcile_skill(
     }
     // Do not advance the baseline if a copy fails. Otherwise an old target
     // looks like a rollback on the next pass and can never catch up.
+    let mut progress = progress
+        .filter(|p| !p.verified.is_empty())
+        .unwrap_or_else(|| SyncProgress {
+            baseline: old_fp.clone(),
+            source: src_path.clone(),
+            verified: BTreeMap::new(),
+        });
+    // Freeze one verified generation before touching any live directory.
+    // A save during copying must not produce a mix of two source revisions.
     let mut updated = Vec::new();
-    for (label, path, snap) in &peers {
-        if snap == &src_snap {
-            continue;
+    if peers.iter().any(|v| &v.2 != src_snap) {
+        let dir = tempfile::Builder::new()
+            .prefix("skills-hub-sync-")
+            .tempdir()?;
+        super::sync_engine::copy_dir_recursive(src_path, dir.path())?;
+        super::sync_engine::carry_over_skillignore(src_path, dir.path());
+        anyhow::ensure!(
+            checked_snapshot(dir.path())? == *src_snap,
+            "source changed while staging: {from_label}"
+        );
+        for (label, path, snap) in &peers {
+            if snap == src_snap {
+                continue;
+            }
+            anyhow::ensure!(
+                checked_snapshot(path)? == *snap && checked_snapshot(src_path)? == *src_snap,
+                "peer changed during sync: {label}"
+            );
+            copy(dir.path(), path)?;
+            anyhow::ensure!(
+                checked_snapshot(path)? == *src_snap,
+                "verification failed: {label}"
+            );
+            progress.verified.insert(path.clone(), candidate_fp.clone());
+            progress.save(store, &key)?;
+            updated.push(label.clone());
         }
+    }
+    for (label, path, _) in &peers {
         anyhow::ensure!(
-            checked_snapshot(path)? == *snap && checked_snapshot(&src_path)? == src_snap,
-            "peer changed during sync: {label}"
+            checked_snapshot(path)? == *src_snap,
+            "peer changed before baseline commit: {label}"
         );
-        sync_dir_copy_with_overwrite(&src_path, path, true)?;
-        anyhow::ensure!(
-            checked_snapshot(path)? == src_snap,
-            "verification failed: {label}"
-        );
-        updated.push(label.clone());
     }
     // 旧基线先进历史，供下一轮识别「回滚」
-    let old_fp = snapshot_fingerprint(&baseline);
     let _ = store.push_baseline_history(&skill.id, &old_fp, 5);
 
     let entries: Vec<(String, String, i64)> = src_snap
@@ -459,7 +542,7 @@ pub fn reconcile_skill(
     let _ = store.push_baseline_history(&skill.id, &candidate_fp, 5);
 
     Ok(ReconcileOutcome::Adopted {
-        from: from_label,
+        from: from_label.clone(),
         updated,
     })
 }
