@@ -15,6 +15,7 @@ pub mod migration;
 pub mod mirror_check;
 pub mod network_proxy;
 pub mod onboarding;
+pub mod orca;
 pub mod overview;
 pub mod peer_sync;
 pub mod safe_fs;

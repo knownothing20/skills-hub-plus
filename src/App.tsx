@@ -1628,6 +1628,10 @@ function App() {
               ) : (
                 <ToolsPage
                   embedded
+                  onImportLocal={path => {
+                    handleOpenAdd('local')
+                    setLocalPath(path)
+                  }}
                   toolStatus={toolStatus}
                   toolConfig={toolConfig}
                   onToolConfigChange={handleToolConfigChange}

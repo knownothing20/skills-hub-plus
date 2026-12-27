@@ -18,6 +18,7 @@ import type {
   SkillRootInstanceDto,
 } from './types'
 import ToolIcon from './ToolIcon'
+import OrcaPanel from './OrcaPanel'
 
 const AVATAR_INPUT_MAX_BYTES = 2 * 1024 * 1024
 const AVATAR_SIZE = 128
@@ -65,6 +66,7 @@ const createAvatarDataUrl = (file: File) =>
   })
 
 type ToolsPageProps = {
+  onImportLocal: (path: string) => void
   toolStatus: ToolStatusDto | null
   toolConfig: ToolConfigDto | null
   onToolConfigChange: (config: ToolConfigDto) => Promise<boolean>
@@ -74,6 +76,7 @@ type ToolsPageProps = {
 }
 
 const ToolsPage = ({
+  onImportLocal,
   toolStatus,
   toolConfig,
   onToolConfigChange,
@@ -464,6 +467,7 @@ const ToolsPage = ({
           </div>
         </div>
 
+        <OrcaPanel t={t} onImportLocal={onImportLocal} />
         <div className="tools-content-grid">
         <section className="tools-panel">
           <div className="tools-panel-head">

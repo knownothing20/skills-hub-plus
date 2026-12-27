@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Orca 多 Bot 管理（2.1.0）
+
+- 在「工具管理 → Orca 多 Bot 管理」中维护共享清单。为每个 Bot 选择是否跟随清单，按 Skill 单独分配或排除。新 Bot 默认不接收分配。
+- 分配后生成轻量的 `hub-<名称>` 入口，引用已同步的 Codex 原件或母库。入口随来源自动更新，不复制脚本、配置及凭据。宿主可能需要重新连接才能发现新入口。
+- 取消分配只回收 Skills Hub 写入且内容未变的入口，保留原生发现、专用连接和本地文件。手工修改、同名冲突与无法核实的路径会保留并提示。
+- 可从 Bot 切换到本地导入流程。命令 `skills-hub-cli orca-status` 可只读检查已发现的 Bot、来源和分配状态。
+
 ### Fixed
 
 - **`.skills-hub-trash-*` 残留把技能列表刷成重复条目**。删除/覆盖一个技能副本时，

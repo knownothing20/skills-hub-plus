@@ -7,6 +7,8 @@ pub mod lock_commands;
 pub mod migration_commands;
 pub mod onboarding_commands;
 pub mod open_commands;
+pub mod orca_commands;
+pub use orca_commands::*;
 pub mod peer_commands;
 pub mod setting_commands;
 pub mod shared_commands;

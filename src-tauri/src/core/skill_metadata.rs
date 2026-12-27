@@ -65,7 +65,7 @@ fn sanitize_version(raw: &str) -> Option<String> {
 /// 字段，很多技能模板把版本号放这儿。早先实现把「所有缩进的 version」一律当成
 /// 子对象丢弃，结果 30 个真实技能明明写了版本号却显示成「未声明」。
 /// 但 `metadata` 之外的更深层（如 `config.version`）仍然忽略：那确实不是技能版本。
-fn version_from_frontmatter(text: &str) -> Option<String> {
+pub(crate) fn version_from_frontmatter(text: &str) -> Option<String> {
     let mut lines = text.lines();
     // 第一行必须是 `---`，否则不是 frontmatter
     if lines.next().map(str::trim) != Some("---") {

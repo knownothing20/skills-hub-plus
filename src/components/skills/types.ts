@@ -383,3 +383,22 @@ export type LibraryOverviewDto = {
   files_read: number
   bytes_read: number
 }
+export type OrcaRules = { follow: boolean; include: string[]; exclude: string[] }
+export type OrcaState = 'synced' | 'pending' | 'unavailable' | 'conflict' | 'error'
+export type OrcaBot = {
+  key: string
+  name: string
+  folder: string
+  engine: string
+  rules: OrcaRules
+  local: Record<string, string>
+  states: Record<string, OrcaState>
+}
+export type OrcaOverview = {
+  revision: number
+  shared: string[]
+  skills: { id: string; name: string; version: string | null; codex: boolean; ready: boolean }[]
+  bots: OrcaBot[]
+  skipped: number
+  offline: number
+}

@@ -445,6 +445,7 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
             dirty.clear();
         }
         initial = false;
+        let refresh_orca = audit || discovery || !dirty.is_empty();
         if !dirty.is_empty() {
             let verified = state.sync(&app, &store, &skills, &dirty);
             let mut stable = BTreeMap::new();
@@ -478,6 +479,12 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
             dirty.clear();
             if !state.retry.is_empty() && retry_at.is_none() {
                 retry_at = Some(Instant::now() + CONFIRM);
+            }
+        }
+        // Lightweight references are derived after peer confirmation, never adopted as sources.
+        if refresh_orca {
+            if let Err(e) = crate::core::orca::auto_sync(&store) {
+                log::warn!("[orca] automatic sync: {e}");
             }
         }
     }

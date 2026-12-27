@@ -379,6 +379,16 @@ impl SkillStore {
         })
     }
 
+    pub(crate) fn orca_source_hashes(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT skill_id, hash FROM skill_baselines WHERE rel_path = 'SKILL.md'",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
