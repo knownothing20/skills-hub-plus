@@ -435,6 +435,20 @@ export default {
     autoRefreshHint:
       '只刷新「主 skill 明确较新且副本无独有文件」的目标；改过的副本永远不自动覆盖。旧快照保存在 backup\\stale-copies，每个技能只保留最近一份。',
   },
+  quick: {
+    open: '{{name}} · 已分配 {{count}}/{{total}} · 点击选择',
+    botsHint: '点击交叉位置，将这一行的 Skill 分配给对应 Bot。取消只影响该 Bot，共享清单保持不变。',
+    accountsHint: '点击账号下的加号立即分配并自动同步。点击对勾可取消，原件和本地独有文件受保护。',
+    skills: 'Skill · {{count}}',
+    detail: '详细管理',
+    back: '返回快速分配',
+    remove: '取消分配',
+    dropBot: '从 {{name}} 撤下 {{skills}} 的 Hub 入口。其他 Bot 和共享清单保持不变。',
+    cancel: '返回',
+    close: '关闭',
+    review: '请在详细管理中核对 {{name}} 的同步状态。',
+    offline: '有 {{count}} 个异常目录或未匹配配置，请在详细管理中核对。',
+  },
   accounts: {
     counts: '已托管 {{managed}} · 本地保留 {{local}}',
     title: '多账号管理',

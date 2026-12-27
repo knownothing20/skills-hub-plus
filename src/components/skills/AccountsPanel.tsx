@@ -8,6 +8,7 @@ import FolderTargets from './FolderTargets'
 import { providerOf, accountRows, accountState, keyOf, nameOf, available } from './accountRules'
 
 type Props = {
+  onQuick: () => void
   skills: ManagedSkill[]
   initialSearch: string
   initialTool: string
@@ -16,7 +17,7 @@ type Props = {
   t: TFunction
 }
 
-export default function AccountsPanel({ skills, initialSearch, initialTool, onRefresh, onCount, t }: Props) {
+export default function AccountsPanel({ onQuick, skills, initialSearch, initialTool, onRefresh, onCount, t }: Props) {
   const [rows, setRows] = useState<Account[]>([])
   const [provider, setProvider] = useState<string | null>(null)
   const [selected, setSelected] = useState('')
@@ -82,7 +83,9 @@ export default function AccountsPanel({ skills, initialSearch, initialTool, onRe
   return <section className="orca-panel assignment-page">
     <header className="assignment-header"><Users size={19}/><div>
       <h3>{t('accounts.title')}</h3><p>{t('accounts.hint')}</p>
-    </div><button type="button" disabled={busy || dirty} onClick={() => { setMessage(''); void refresh() }}>
+    </div>
+      <button type="button" onClick={onQuick} disabled={busy || dirty}>{t('quick.back')}</button>
+      <button type="button" disabled={busy || dirty} onClick={() => { setMessage(''); void refresh() }}>
       <RefreshCw size={15}/>{t('bots.refresh')}</button></header>
     <FolderTargets kind="account" disabled={busy || dirty} t={t} onChanged={key => {
       setProvider(''); setSelected(key); setMessage(''); setQuery(''); void refresh()

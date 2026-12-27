@@ -1,4 +1,7 @@
-import { memo, useState } from 'react'
+import { memo, useContext, useState } from 'react'
+import { cellFor } from './quickRules'
+import { QuickContext } from '../../hooks/useQuickTargets'
+import { AppAssignments, ChoicePopup } from './QuickAssignments'
 import { Copy, RefreshCw, Tag, Trash2, Box, ShieldOff, Crown, Share2, AlertTriangle, FilePlus2, Pencil } from 'lucide-react'
 import { openFolder } from '../../hooks/useTauriInvoke'
 import type { TFunction } from 'i18next'
@@ -60,14 +63,12 @@ type SkillCardProps = {
   toolInstanceTotals?: Record<string, number>
   /** 已登出但目录仍在的账号数：不参与分母，只用于提示 */
   toolSignedOutCounts?: Record<string, number>
-  toolCounts?: Record<string, number>
   t: TFunction
 }
 
 const SkillCard = ({
   skill,
   installedTools,
-  toolCounts,
   loading,
   bulkMode,
   bulkSelected,
@@ -107,6 +108,10 @@ const SkillCard = ({
   const copyValue = (github?.href ?? skill.source_ref ?? skill.central_path).trim()
   const description = skill.description?.trim() || ''
   const scope = getSkillScope(skill)
+  const quick = useContext(QuickContext)
+  const [chooser, setChooser] = useState<{ id: string; anchor: DOMRect }>()
+  const groups = scope === 'global' && !bulkMode ? quick?.groups ?? [] : []
+  const openGroup = groups.find(g => g.id === chooser?.id)
   const projectCount = getSkillProjects(skill).length
   const enabled = skill.enabled !== false
   const updateable = isSkillUpdateable(skill)
@@ -427,16 +432,11 @@ const SkillCard = ({
 
       <div className="skill-card-footer">
         <div className="skill-tools-block">
+          {chooser && openGroup && <ChoicePopup group={openGroup} skill={skill} anchor={chooser.anchor} close={() => setChooser(undefined)}/>}
           {(() => {
-            const externalTools = installedTools.filter((t) => {
-              if (t.id === 'agents') return false
-              const synced = getToolSyncState(skill, t.id, scope) === 'synced'
-              if (synced) return true
-              // 共享可达的工具也要出现在原位（虚线样式），不能挪到行尾。
-              if (sharedDir && sharedDir.readers.includes(t.id)) return true
-              // 如果软件在全库中一个 skill 都没有，默认隐藏该工具的占位图标
-              return (toolCounts?.[t.id] ?? 0) > 0
-            })
+            const externalTools = installedTools.filter(tool => tool.id !== 'agents' &&
+              (scope === 'global' || tool.supports_project_scope !== false))
+            const extraGroups = groups.filter(g => !externalTools.some(tool => tool.id === g.tool))
             const ownerToolLabel = ownerToolId
               ? (externalTools.find((tool) => tool.id === ownerToolId)?.label ??
                 ownerToolId)
@@ -445,12 +445,14 @@ const SkillCard = ({
             return (
               <>
                 <div className="skill-tool-avatars">
+                  {extraGroups.map(group => <AppAssignments key={group.id} skill={skill} group={group}/>)}
                   {externalTools.map((tool) => {
+                    const group = groups.find(g => g.tool === tool.id)
                     const syncState = getToolSyncState(skill, tool.id, scope)
                     const synced = syncState === 'synced'
                     const sharedOnly =
                       !synced && Boolean(sharedDir?.readers.includes(tool.id))
-                    if (sharedOnly) {
+                    if (sharedOnly && !group) {
                       return (
                         <button
                           key={`shared-${tool.id}`}
@@ -503,10 +505,12 @@ const SkillCard = ({
               // 只算已登录的账号目录 —— 已登出的账号同步时会跳过（
               // instance_accepts_sync），把它算进分母会让用户注销账号后仍看到
               // 旧总数，误以为自己还有那么多账号。
-              const instanceCount = scopeTargets.filter(
+              const instanceCount = group && quick
+                ? group.members.filter(member => cellFor(skill, member, quick.bots).on).length
+                : scopeTargets.filter(
                 (tg) => tg.tool === tool.id && isActiveSkillTarget(tg),
               ).length
-              const instanceTotal = toolInstanceTotals?.[tool.id] ?? 1
+              const instanceTotal = group?.members.length ?? toolInstanceTotals?.[tool.id] ?? 1
               const signedOutCount = toolSignedOutCounts?.[tool.id] ?? 0
               // 只在「这个技能确实进了至少一个账号目录」时才标数字。
               // 否则多账户工具会给整库每个技能都挂一个 0，噪音太大。
@@ -547,7 +551,7 @@ const SkillCard = ({
                     staleInfo ? ' has-stale' : ''
                   }`}
                   type="button"
-                  title={`${tool.label}${
+                  title={group ? t('quick.open', { name: tool.label, count: instanceCount, total: group.members.length }) : `${tool.label}${
                     role !== 'owner' && roleLabel ? ` · ${roleLabel}` : ''
                   } · ${
                     staleInfo
@@ -558,11 +562,17 @@ const SkillCard = ({
                           : t('stale.conflictTitle')
                       : stateLabel
                   }${instanceSuffix} ${t('card.rightClickMore')}`}
-                  aria-label={`${tool.label}${
+                  aria-label={group ? t('quick.open', { name: tool.label, count: instanceCount, total: group.members.length }) : `${tool.label}${
                     role !== 'owner' && roleLabel ? ` · ${roleLabel}` : ''
                   } · ${stateLabel}`}
                   aria-pressed={synced}
-                  onClick={() => {
+                  aria-haspopup={group ? 'dialog' : undefined}
+                  aria-expanded={group ? openGroup === group : undefined}
+                  onClick={event => {
+                    if (group) {
+                      setChooser({ id: group.id, anchor: event.currentTarget.getBoundingClientRect() })
+                      return
+                    }
                     if (!enabled) return
                     if (staleInfo) {
                       if (staleInfo.verdict === 'behind') {

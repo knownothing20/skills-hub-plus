@@ -55,7 +55,6 @@ type SkillsListProps = {
   toolSignedOutCounts?: Record<string, number>
   staleBySkillTool?: Map<string, StaleCopyStatusDto>
   onRefreshStale?: (skillId: string, toolId: string) => Promise<void>
-  toolCounts?: Record<string, number>
   t: TFunction
 }
 
@@ -63,7 +62,6 @@ const SkillsList = ({
   plan,
   visibleSkills,
   installedTools,
-  toolCounts,
   loading,
   bulkMode,
   selectedSkillIds,
@@ -160,7 +158,6 @@ const SkillsList = ({
               key={skill.id}
               skill={skill}
               installedTools={installedTools}
-              toolCounts={toolCounts}
               health={skillHealthByName?.[skill.name]}
               sharedDirs={sharedDirs}
               toolInstanceTotals={toolInstanceTotals}

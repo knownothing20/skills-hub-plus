@@ -467,6 +467,20 @@ export default {
     autoRefreshHint:
       'Only refreshes copies that are clearly behind with no extra files; edited copies are never touched. Previous snapshots live in backup\\stale-copies, one per skill.',
   },
+  quick: {
+    open: '{{name}} · {{count}}/{{total}} assigned · Choose recipients',
+    botsHint: 'Click a cell to assign the Skill to that bot. Removing it affects only this bot and keeps the shared list intact.',
+    accountsHint: 'Click plus to assign and sync, or the checkmark to remove. Originals and local-only files are protected.',
+    skills: 'Skills · {{count}}',
+    detail: 'Manage details',
+    back: 'Back to quick assignment',
+    remove: 'Remove assignment',
+    dropBot: 'Remove the Hub entry for {{skills}} from {{name}}. Other bots and the shared list stay unchanged.',
+    cancel: 'Back',
+    close: 'Close',
+    review: 'Check sync status for {{name}} in Manage details.',
+    offline: 'Review {{count}} skipped folders or unmatched settings in Manage details.',
+  },
   accounts: {
     counts: '{{managed}} managed · {{local}} local only',
     title: 'Account management',

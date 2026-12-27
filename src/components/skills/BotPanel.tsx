@@ -8,7 +8,8 @@ import { assigned, modeFor, setMode, type Mode } from './botRules'
 
 const emptyRules: BotRules = { follow: false, include: [], exclude: [] }
 
-export function BotEditor({ data, t, busy, submit, selectedKey, setSelectedKey, onImportLocal }: {
+export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSelectedKey, onImportLocal }: {
+  onQuick?: () => void
   onImportLocal: (path: string) => void
   selectedKey: string
   setSelectedKey: (value: string) => void
@@ -52,6 +53,7 @@ export function BotEditor({ data, t, busy, submit, selectedKey, setSelectedKey, 
   }
 
   return <fieldset className="orca-editor" disabled={busy}>
+    {onQuick && <button type="button" className="quick-return" onClick={onQuick} disabled={dirty}>{t('quick.back')}</button>}
     <FolderTargets kind="bot" disabled={busy || dirty} t={t} onChanged={id => {
       setSelectedKey(id); submit('bot_overview')
     }}/>
@@ -137,7 +139,7 @@ export function BotEditor({ data, t, busy, submit, selectedKey, setSelectedKey, 
   </fieldset>
 }
 
-export default function BotPanel({ t, onImportLocal, onCount }: { onCount: (count: number) => void; t: TFunction; onImportLocal: (path: string) => void }) {
+export default function BotPanel({ onQuick, t, onImportLocal, onCount }: { onQuick: () => void; onCount: (count: number) => void; t: TFunction; onImportLocal: (path: string) => void }) {
   const [data, setData] = useState<BotOverview | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -177,7 +179,7 @@ export default function BotPanel({ t, onImportLocal, onCount }: { onCount: (coun
       <strong>{data && t('bots.total', { count: data.bots.length })}</strong>
     </header>
     {busy || message ? <p role="status" className={error ? 'orca-warning' : ''}>{busy ? t('bots.working') : t(message)}</p> : null}
-    {data ? <BotEditor key={generation} selectedKey={selectedKey} setSelectedKey={setSelectedKey} onImportLocal={onImportLocal} data={data} busy={busy} submit={submit} t={t} />
+    {data ? <BotEditor onQuick={onQuick} key={generation} selectedKey={selectedKey} setSelectedKey={setSelectedKey} onImportLocal={onImportLocal} data={data} busy={busy} submit={submit} t={t} />
       : <button type="button" disabled={busy || !error} onClick={() => submit('bot_overview')}>{t(error ? 'bots.refresh' : 'bots.working')}</button>}
   </section>
 }

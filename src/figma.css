@@ -2697,3 +2697,114 @@
 .assignment-targets select { width: 100%; margin: 4px 0; }
 .assignment-page .assignment-targets button { border-color: transparent; padding: 9px; }
 .assignment-page .assignment-targets button[aria-pressed=true] { background: var(--accent-soft-bg); }
+
+/* Quick assignments share the same on/off and protected states on both surfaces. */
+.quick-board { display: flex; flex-direction: column; gap: 12px; }
+.quick-board .assignment-header, .quick-board .folder-targets { margin: 0; }
+.quick-board .assignment-header { padding-top: 6px; }
+.quick-board .folder-targets { display: contents; }
+.quick-board .folder-targets fieldset { font-size: 13px; flex-basis: 100%; margin: 0; order: 1; }
+.quick-return { float: right; }
+.quick-bar, .quick-providers, .quick-search, .quick-dialog header, .quick-dialog footer {
+  display: flex; align-items: center; gap: 8px;
+}
+.quick-bar, .quick-providers { flex-wrap: wrap; }
+.quick-providers { flex: 1 1 auto; }
+.quick-providers .tool-brand-icon { width: 17px; height: 17px; }
+.quick-providers button b { font-size: 12px; font-weight: 500; }
+.quick-providers button[aria-pressed=true] {
+  background: var(--accent-soft-bg); color: var(--accent-primary); border-color: var(--accent-soft-border);
+}
+.quick-search { position: relative; }
+.quick-search svg { position: absolute; left: 10px; color: var(--text-secondary); }
+.quick-board .quick-search input { padding-left: 32px; width: clamp(180px, 23vw, 320px); }
+.quick-scroll {
+  overflow: auto; min-height: 170px; border: 1px solid var(--border-subtle);
+  border-radius: 12px; background: var(--bg-panel); flex: 1;
+}
+.quick-scroll table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 13px; }
+.quick-scroll :is(th, td) { border-bottom: 1px solid var(--border-subtle); padding: 7px; text-align: center; }
+.quick-scroll thead th { position: sticky; top: 0; background: var(--bg-app); z-index: 2; height: 61px; }
+.quick-scroll th:first-child {
+  position: sticky; left: 0; z-index: 1; text-align: left; padding-left: 15px;
+  border-right: 1px solid var(--border-subtle); width: 38%;
+}
+.quick-scroll thead th:first-child { z-index: 3; }
+.quick-scroll tbody th { background: var(--bg-panel); font-weight: 600; }
+.quick-scroll tbody tr:hover :is(th,td) { background: var(--bg-element-hover); }
+.quick-scroll th > div:first-child { display: flex; align-items: center; gap: 9px; min-width: 180px; }
+.quick-scroll th .skill-icon { width: 28px; height: 28px; flex: 0 0 28px; }
+.quick-scroll .skill-icon svg { width: 18px; height: 18px; }
+.quick-scroll th span { min-width: 0; max-width: clamp(130px, 20vw, 320px); }
+.quick-scroll th :is(strong, small, span) {
+  display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.quick-scroll thead :is(strong,small) { max-width: 132px; min-width: 84px; margin: auto; }
+.quick-scroll small, .quick-dialog small { font-size: 11px; font-weight: 400; color: var(--text-secondary); }
+.quick-scroll thead small { margin-top: 4px; }
+.quick-scroll tbody small { flex-shrink: 0; }
+.quick-scroll > p { padding: 12px; text-align: center; color: var(--text-secondary); }
+.quick-scroll button.quick-cell {
+  display: inline-flex; justify-content: center; border-radius: 8px; padding: 0;
+  width: 40px; height: 30px; color: var(--text-secondary); background: var(--bg-app);
+}
+.quick-scroll button.quick-cell[aria-pressed=true], .quick-dialog .quick-choice[aria-pressed=true] {
+  color: var(--accent-primary); background: var(--accent-soft-bg); border-color: var(--accent-soft-border);
+}
+.quick-scroll button.quick-cell[data-warning=true], .quick-dialog .quick-choice[data-warning=true] { color: var(--status-warning); }
+.quick-scroll button.quick-cell:hover:not(:disabled), .quick-dialog button:hover:not(:disabled) {
+  border-color: var(--accent-primary); color: var(--accent-primary); background: var(--accent-soft-bg);
+}
+.quick-dialog {
+  position: fixed; padding: 0; max-height: calc(100vh - 20px); width: min(360px, calc(100vw - 20px));
+  border: 1px solid var(--border-subtle); border-radius: 14px; background: var(--bg-panel);
+  color: var(--text-primary); box-shadow: 0 12px 44px rgb(0 0 0 / 16%); font-size: 13px;
+}
+.quick-dialog::backdrop { background: rgb(0 0 0 / 12%); }
+.quick-dialog > div { padding: 14px; overflow-wrap: anywhere; }
+.quick-dialog header { justify-content: space-between; margin-bottom: 10px; }
+.quick-dialog footer { margin-top: 16px; justify-content: flex-end; }
+.quick-dialog button {
+  padding: 7px 10px; border: 1px solid var(--border-subtle); border-radius: 8px;
+  font: inherit; color: inherit; background: var(--bg-panel); cursor: pointer;
+}
+.quick-dialog header button { display: grid; place-items: center; padding: 5px; border-color: transparent; }
+.quick-dialog button.quick-danger, .quick-dialog button.quick-danger:hover:not(:disabled) {
+  color: var(--status-error); border-color: currentColor;
+}
+.quick-dialog button:disabled { opacity: .65; cursor: not-allowed; }
+.quick-dialog button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+.quick-choices { display: grid; gap: 6px; max-height: min(50vh, 395px); overflow: auto; }
+.quick-choice { display: flex; align-items: center; gap: 8px; text-align: left; }
+.quick-choice span { flex: 1; min-width: 0; }
+.quick-choice span small { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; margin-top: 3px; }
+.quick-choice > small { max-width: 40%; }
+.skill-tool-avatars button.quick-app { width: auto; flex-basis: auto; border-radius: 8px; display: flex; gap: 3px; color: var(--text-secondary); }
+.skills-table .skill-tool-avatars { flex-wrap: wrap; row-gap: 5px; }
+.skills-table.list-view { container-type: inline-size; }
+@container (max-width: 935px) {
+  .list-view .skill-card {
+    grid-template-columns: minmax(120px, 1fr) 126px 46px 70px 42px 110px 16px;
+    grid-template-areas: 'identity meta origin time toggle actions arrow' 'tools tools tools tools toggle actions arrow';
+    row-gap: 5px;
+  }
+  .list-view .skill-tools-block { padding-left: 0; border-left: 0; }
+}
+@container (max-width: 650px) {
+  .list-view .skill-card {
+    grid-template-columns: minmax(100px, 1fr) 46px 68px 42px 110px;
+    grid-template-areas: 'identity origin time toggle actions' 'tools tools tools tools tools';
+  }
+  .list-view .skill-card :is(.skill-meta-group, .skill-open-hint) { display: none; }
+}
+.quick-app-name { font-size: 11px; max-width: 70px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.skill-tool-avatars button.quick-app.not-synced { opacity: .8; }
+.skill-tool-avatars button.quick-app .instance-badge { position: static; color: inherit; background: none; border: none; width: 30px; font-variant-numeric: tabular-nums; font-size: 10px; }
+.skill-tool-avatars button.quick-app.synced { color: var(--accent-primary); background: var(--accent-soft-bg); }
+@keyframes quick-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: no-preference) { .quick-spin { animation: quick-turn 1s linear infinite; } }
+@media (max-width: 950px) {
+  .quick-scroll tbody small { display: none; }
+  .quick-scroll th:first-child { padding-left: 8px; }
+  .quick-scroll th > div:first-child { min-width: 135px; }
+}

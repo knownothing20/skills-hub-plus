@@ -5,6 +5,8 @@ import {
   useRef,
   useState,
 } from 'react'
+import { AssignmentBoard } from './components/skills/QuickAssignments'
+import { QuickContext, useQuickTargets } from './hooks/useQuickTargets'
 import BotPanel from './components/skills/BotPanel'
 import AccountsPanel from './components/skills/AccountsPanel'
 import { accountRows } from './components/skills/accountRules'
@@ -78,7 +80,6 @@ import {
 import type {
   ManagedSkill,
   SharedSkillDirDto,
-  SkillRootInstanceDto,
   SkillHealthDto,
   ToolOption,
   ToolStatusDto,
@@ -111,17 +112,9 @@ function App() {
   // 每个工具实际有几个「可用」账号目录：卡片据此在图标右下角显示覆盖数
   const [botCount, setBotCount] = useState<number>()
   const [accountCount, setAccountCount] = useState<number>()
-  const [accountTools, setAccountTools] = useState<Set<string>>(new Set())
+  const [detailed, setDetailed] = useState(false)
   const [accountTool, setAccountTool] = useState('')
   const [accountSearch, setAccountSearch] = useState('')
-  useEffect(() => {
-    if (!isTauri) return
-    let live = true
-    void invokeTauri<{ bots: unknown[] }>('bot_overview').then(view => {
-      if (live) setBotCount(view.bots.length)
-    }).catch(() => undefined)
-    return () => { live = false }
-  }, [])
   const [toolInstanceTotals, setToolInstanceTotals] = useState<Record<string, number>>({})
   // 已登出但目录仍在的账号数：算不进分母，但要让用户看见它们还占着地方
   const [toolSignedOutCounts, setToolSignedOutCounts] = useState<Record<string, number>>({})
@@ -385,42 +378,22 @@ function App() {
     }
   }, [isTauri, managedSkills])
 
+  const quick = useQuickTargets(managedSkills, activeView + managementTab + detailed, setManagedSkills)
   useEffect(() => {
-    if (!isTauri) return
-    let cancelled = false
-    void (async () => {
-      try {
-        const rows = await invokeTauri<SkillRootInstanceDto[]>(
-          'get_tool_root_instances',
-        )
-        if (cancelled) return
-        setAccountCount(accountRows(rows).length)
-        setAccountTools(new Set(rows.filter(r => r.provider).map(r => r.tool)))
-        const totals: Record<string, number> = {}
-        const signedOut: Record<string, number> = {}
-        for (const row of rows) {
-          if (!row.exists) continue
-          // 已登出的账号目录仍留在磁盘上，但它已经不是「可用账号」：
-          // 同步会跳过它（instance_accepts_sync），继续往里写只会堆积
-          // 没人会读的副本。所以它不该算进封面数的分母——否则界面上
-          // 「已铺 3/6」会让人以为自己有 6 个账号，实际只有 3 个还能用，
-          // 用户注销账号后仍看到旧数字，就是这个分母没跟着变。
-          if (row.account?.signed_in === true) {
-            totals[row.tool] = (totals[row.tool] ?? 0) + 1
-          } else {
-            signedOut[row.tool] = (signedOut[row.tool] ?? 0) + 1
-          }
-        }
-        setToolInstanceTotals(totals)
-        setToolSignedOutCounts(signedOut)
-      } catch (err) {
-        console.warn(err)
-      }
-    })()
-    return () => {
-      cancelled = true
+    if (quick.bots) setBotCount(quick.bots.bots.length)
+  }, [quick.bots])
+  useEffect(() => {
+    setAccountCount(accountRows(quick.rows).length)
+    const totals: Record<string, number> = {}
+    const signedOut: Record<string, number> = {}
+    for (const row of quick.rows) {
+      if (!row.exists) continue
+      const map = row.account?.signed_in ? totals : signedOut
+      map[row.tool] = (map[row.tool] ?? 0) + 1
     }
-  }, [isTauri, managedSkills])
+    setToolInstanceTotals(totals)
+    setToolSignedOutCounts(signedOut)
+  }, [quick.rows])
 
   const handleHealthBarClick = useCallback(() => {
     if (!libraryHealth) return
@@ -879,14 +852,6 @@ function App() {
     })
   }, [installedTools, managedSkills, getSkillScope])
 
-  const toolCountsByToolId = useMemo(() => {
-    const map: Record<string, number> = {}
-    for (const opt of toolOptionsWithCounts) {
-      map[opt.id] = opt.count
-    }
-    return map
-  }, [toolOptionsWithCounts])
-
   const {
     bulkMode,
     bulkSelectedIds,
@@ -1248,6 +1213,7 @@ function App() {
           : { className: 'idle', label: t('stats.enabledCount', { count: enabledSkillCount }) }
 
   const handleManagementTabChange = (tab: ManagementTab, search = '', tool = '') => {
+    setDetailed(false)
     setAccountTool(tool)
     setAccountSearch(search)
     setShowAddModal(false)
@@ -1480,6 +1446,7 @@ function App() {
               onViewModeChange={setSkillViewMode}
               t={t}
             />
+            <QuickContext.Provider value={quick}>
             <SkillsList
               peerVersionLabels={peerVersionLabels}
               staleMirrorNames={staleMirrorNames}
@@ -1487,7 +1454,6 @@ function App() {
               plan={candidates ?? plan}
               visibleSkills={visibleSkills}
               installedTools={installedTools}
-              toolCounts={toolCountsByToolId}
               loading={loading}
               bulkMode={bulkMode}
               selectedSkillIds={bulkSelectedIds}
@@ -1502,7 +1468,11 @@ function App() {
               onIgnoreSkill={handleIgnorePrompt}
               onToggleSkillEnabled={handleToggleSkillEnabled}
               onToggleTool={(skill, tool) => {
-                if (accountTools.has(tool) && getSkillScope(skill) === 'global') {
+                if (getSkillScope(skill) === 'global' && (quick.reading || quick.accountError)) {
+                  toast.info(t(quick.reading ? 'accounts.working' : 'accounts.failed'))
+                  return
+                }
+                if (quick.rows.some(r => r.tool === tool && r.provider) && getSkillScope(skill) === 'global') {
                   handleManagementTabChange('accounts', skill.name, tool)
                 } else handleToggleToolForSkill(skill, tool)
               }}
@@ -1523,6 +1493,7 @@ function App() {
               onRefreshStale={handleRefreshStaleOne}
               t={t}
             />
+            </QuickContext.Provider>
             {bulkMode ? (
               <div className="bulk-action-bar">
                 <div className="bulk-action-copy">
@@ -1654,13 +1625,17 @@ function App() {
                   onDeleteTag={handleDeleteTag}
                   t={t}
                 />
+              ) : (managementTab === 'bots' || managementTab === 'accounts') && !detailed ? (
+                <AssignmentBoard key={managementTab} kind={managementTab === 'bots' ? 'bot' : 'account'}
+                  targets={quick} initialTool={accountTool} detailed={() => setDetailed(true)}
+                  skills={managedSkills.filter(skill => getSkillScope(skill) === 'global')} />
               ) : managementTab === 'bots' ? (
-                <BotPanel t={t} onCount={setBotCount} onImportLocal={path => {
+                <BotPanel onQuick={() => setDetailed(false)} t={t} onCount={setBotCount} onImportLocal={path => {
                   handleOpenAdd('local')
                   setLocalPath(path)
                 }} />
               ) : managementTab === 'accounts' ? (
-                <AccountsPanel t={t} skills={managedSkills} initialSearch={accountSearch} initialTool={accountTool}
+                <AccountsPanel onQuick={() => setDetailed(false)} t={t} skills={managedSkills} initialSearch={accountSearch} initialTool={accountTool}
                   onCount={setAccountCount} onRefresh={loadManagedSkills} />
               ) : (
                 <ToolsPage
