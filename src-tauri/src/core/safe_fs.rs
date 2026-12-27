@@ -305,11 +305,13 @@ fn lexical_path_key(path: &Path) -> String {
 /// `canonicalize` unusable, but the stored strings still have to agree before
 /// anything destructive is allowed to touch them.
 ///
-/// Multi-instance tool roots are only modelled on Windows today, so this is
-/// scoped accordingly rather than tripping `dead_code` elsewhere.
-#[cfg(target_os = "windows")]
+/// The account command is compiled on every platform. Only Windows folds case.
 pub(crate) fn lexical_paths_agree(left: &Path, right: &Path) -> bool {
-    lexical_path_key(left) == lexical_path_key(right)
+    if cfg!(windows) {
+        lexical_path_key(left) == lexical_path_key(right)
+    } else {
+        left == right
+    }
 }
 
 /// Prove a *lexical* direct-child relationship for a target that is gone.
