@@ -34,7 +34,8 @@ fn usage() -> &'static str {
 
 用法：
   skills-hub-cli status                  全库差异一览（A 为最新，母库也参与比较）
-  skills-hub-cli orca-status             只读列出 Orca Bot、共享设置与分配状态（JSON）
+  skills-hub-cli bot-status              只读列出各软件的 Bot、共享设置与分配状态（JSON）
+  skills-hub-cli orca-status             bot-status 的兼容别名
   skills-hub-cli pull  [技能名...]       把最新的一份铺到所有位置，母库也在其中
   skills-hub-cli push  [技能名...]       把母库内容推给内容不一致的副本
   skills-hub-cli diff  <技能名>          列出各位置的内容分组，供你决定
@@ -81,9 +82,9 @@ fn run(args: &[String]) -> anyhow::Result<ExitCode> {
         println!("{}", usage());
         return Ok(ExitCode::SUCCESS);
     };
-    if command == "orca-status" {
+    if matches!(command.as_str(), "bot-status" | "orca-status") {
         let store = app_lib::core::skill_store::SkillStore::new(paths::resolve_db(db_override)?);
-        let view = app_lib::core::orca::overview(&store, None, false)?;
+        let view = app_lib::core::bot_sync::overview(&store, None, false)?;
         println!("{}", serde_json::to_string(&view)?);
         return Ok(ExitCode::SUCCESS);
     }

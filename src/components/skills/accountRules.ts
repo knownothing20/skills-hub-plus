@@ -1,8 +1,7 @@
 import type { ManagedSkill, SkillRootInstanceDto as Account } from './types'
 
-export const accountRows = (rows: Account[]) => rows.filter(r =>
-  r.label && (r.tool === 'doubao_work' || r.tool === 'doubao'))
-  .sort((a,b) => Number(b.tool === 'doubao_work') - Number(a.tool === 'doubao_work'))
+export const accountRows = (rows: Account[]) => rows.filter(r => r.provider && r.label)
+export const providerOf = (r: Account) => r.provider || r.tool
 export const keyOf = (r: Account) => JSON.stringify([r.tool, r.label, r.account.user_id])
 export const nameOf = (r: Account) => r.account.display_name || r.account.profile_name || r.account.tenant_username || r.label
 export const available = (r: Account) => r.exists && r.account.signed_in && Boolean(r.account.user_id)

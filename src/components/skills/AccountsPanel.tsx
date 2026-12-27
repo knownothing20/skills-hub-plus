@@ -4,18 +4,21 @@ import type { TFunction } from 'i18next'
 import { invokeTauri } from '../../hooks/useTauriInvoke'
 import type { ManagedSkill, SkillRootInstanceDto as Account } from './types'
 
-import { accountRows, accountState, keyOf, nameOf, available } from './accountRules'
+import FolderTargets from './FolderTargets'
+import { providerOf, accountRows, accountState, keyOf, nameOf, available } from './accountRules'
 
 type Props = {
   skills: ManagedSkill[]
   initialSearch: string
+  initialTool: string
   onRefresh: () => Promise<void>
   onCount: (n: number) => void
   t: TFunction
 }
 
-export default function AccountsPanel({ skills, initialSearch, onRefresh, onCount, t }: Props) {
+export default function AccountsPanel({ skills, initialSearch, initialTool, onRefresh, onCount, t }: Props) {
   const [rows, setRows] = useState<Account[]>([])
+  const [provider, setProvider] = useState<string | null>(null)
   const [selected, setSelected] = useState('')
   const [query, setQuery] = useState(initialSearch)
   const [draft, setDraft] = useState<Record<string, { assign: boolean; recorded: boolean; name: string }>>({})
@@ -35,7 +38,11 @@ export default function AccountsPanel({ skills, initialSearch, onRefresh, onCoun
     }).finally(() => { if (active) setBusy(false) })
     return () => { active = false }
   }, [reload, onCount, t])
-  const row = selected ? rows.find(r => keyOf(r) === selected) : rows.find(available) ?? rows[0]
+  const filter = provider ?? rows.find(r => r.tool === initialTool)?.provider ?? ''
+  const providers = [...new Set(rows.map(providerOf))]
+  const filtered = rows.filter(r => !filter || providerOf(r) === filter)
+  const row = selected ? filtered.find(r => keyOf(r) === selected || r.tool === selected) : filtered.find(available) ?? filtered[0]
+  const appName = (r: Account) => r.manual ? providerOf(r) : t('tools.' + r.tool, { defaultValue: providerOf(r) })
   const changes = Object.entries(draft)
   const removals = changes.filter(([,v]) => !v.assign)
   const dirty = changes.length > 0
@@ -76,18 +83,26 @@ export default function AccountsPanel({ skills, initialSearch, onRefresh, onCoun
     <header className="assignment-header"><Users size={19}/><div>
       <h3>{t('accounts.title')}</h3><p>{t('accounts.hint')}</p>
     </div><button type="button" disabled={busy || dirty} onClick={() => { setMessage(''); void refresh() }}>
-      <RefreshCw size={15}/>{t('orca.refresh')}</button></header>
+      <RefreshCw size={15}/>{t('bots.refresh')}</button></header>
+    <FolderTargets kind="account" disabled={busy || dirty} t={t} onChanged={key => {
+      setProvider(''); setSelected(key); setMessage(''); setQuery(''); void refresh()
+    }}/>
     {message && <p role="status">{message}</p>}
     {busy && <p role="status">{t('accounts.working')}</p>}
     {!busy && !rows.length && <p>{t('accounts.empty')}</p>}
     <fieldset disabled={busy} className="orca-editor">
       <div className="assignment-grid">
         <nav className="assignment-targets" aria-label={t('manageTabs.accounts')}>
-          {rows.map(r => {
+          {providers.length > 1 && <select aria-label={t('folders.provider')} disabled={dirty} value={filter}
+            onChange={e => {setProvider(e.target.value); setSelected(''); setMessage('')}}>
+            <option value="">{t('folders.all')}</option>
+            {providers.map(id => <option key={id} value={id}>{appName(rows.find(r => providerOf(r) === id)!)}</option>)}
+          </select>}
+          {filtered.map(r => {
             const issues = skills.filter(s => ['missing','error'].includes(accountState(s,r).state)).length
-            return <button type="button" key={keyOf(r)} disabled={dirty} aria-pressed={row === r}
+            return <button type="button" title={r.path} key={keyOf(r)} disabled={dirty} aria-pressed={row === r}
               onClick={() => { setSelected(keyOf(r)); setMessage('') }}>
-              <UserRound size={16}/><span>{nameOf(r)}<small>{t('tools.' + r.tool)} · {r.label}</small>
+              <UserRound size={16}/><span>{nameOf(r)}<small>{appName(r)}{!r.manual && ' · ' + r.label}</small>
                 {!available(r) && <small className="orca-warning">{t('accounts.paused')}</small>}</span>
               <b>{r.skills.length}{issues > 0 && <small className="orca-warning">⚠ {issues}</small>}</b>
             </button>
@@ -95,9 +110,9 @@ export default function AccountsPanel({ skills, initialSearch, onRefresh, onCoun
         </nav>
         {!row && rows.length > 0 && <p>{t('accounts.changed')}</p>}
         {row && <div className="assignment-detail">
-          <h3>{nameOf(row)} · {row.label}</h3>
+          <h3>{nameOf(row)} · {appName(row)}{!row.manual && ' · ' + row.label}</h3>
           <div className="orca-toolbar">
-            <input type="search" aria-label={t('orca.search')} placeholder={t('orca.search')}
+            <input type="search" aria-label={t('bots.search')} placeholder={t('bots.search')}
               value={query} onChange={e => setQuery(e.target.value)}/>
             <span>{t('accounts.counts',{ managed, local: row.skills.length - managed })}</span>
           </div>
@@ -113,7 +128,7 @@ export default function AccountsPanel({ skills, initialSearch, onRefresh, onCoun
               const checked = change?.assign ?? assigned
               return <label key={skill.id} className="orca-row" data-selected={checked}>
                 <div><strong>{skill.name}</strong> <small>{skill.version && 'v' + skill.version}</small></div>
-                <span data-state={change ? 'pending' : state}>{change ? t(checked ? 'orca.willAdd' : 'orca.willDrop') : t('accounts.' + state)}</span>
+                <span data-state={change ? 'pending' : state}>{change ? t(checked ? 'bots.willAdd' : 'bots.willDrop') : t('accounts.' + state)}</span>
                 <input type="checkbox" aria-label={skill.name} disabled={!editable} checked={checked}
                   onChange={e => {
                     const next = { ...draft }
@@ -123,14 +138,14 @@ export default function AccountsPanel({ skills, initialSearch, onRefresh, onCoun
                   }}/>
               </label>
             })}
-            {!visible.length && <p>{t('orca.noMatch')}</p>}
+            {!visible.length && <p>{t('bots.noMatch')}</p>}
           </div>
           {confirm && <p className="orca-warning" role="alert">{t('accounts.remove', { name: nameOf(row), skills: removals.map(([,v]) => v.name).join(', ') })}</p>}
           <div className="orca-footer">
             <span>{dirty ? t('accounts.preview',{ count: changes.length, name: nameOf(row) }) : t('accounts.note')}</span>
-            {dirty && <button type="button" onClick={reset}>{t('orca.reset')}</button>}
+            {dirty && <button type="button" onClick={reset}>{t('bots.reset')}</button>}
             <button type="button" className={confirm ? 'confirm-drop' : 'orca-save'} disabled={!dirty || !available(row)} onClick={save}>
-              {t(confirm ? 'accounts.confirm' : 'orca.save')}</button>
+              {t(confirm ? 'accounts.confirm' : 'bots.save')}</button>
           </div>
         </div>}
       </div>

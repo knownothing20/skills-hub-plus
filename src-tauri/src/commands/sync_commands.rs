@@ -276,6 +276,8 @@ pub fn auto_reconcile_skill_targets(
                         continue;
                     }
                     vec![crate::core::tool_adapters::SkillRootInstance {
+                        provider: None,
+                        manual: false,
                         tool: tool_key.to_string(),
                         label: String::new(),
                         path: tool_dir.to_string_lossy().to_string(),
@@ -710,6 +712,22 @@ pub fn validated_managed_target(
     expected_name: &str,
 ) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
     validate_skill_name(expected_name)?;
+    if crate::core::managed_folders::is_folder_account(&target.tool) {
+        anyhow::ensure!(
+            target.scope == "global" && target.instance.is_empty(),
+            "ACCOUNT_PATH"
+        );
+        let folder = crate::core::managed_folders::account(store, &target.tool)?;
+        let path = direct_skill_child(&folder.root, expected_name)?;
+        anyhow::ensure!(
+            crate::core::safe_fs::lexical_paths_agree(
+                &path,
+                std::path::Path::new(&target.target_path)
+            ),
+            "ACCOUNT_PATH"
+        );
+        return Ok((folder.root, path));
+    }
     let runtime_tool = runtime_tools(store, true)?
         .into_iter()
         .find(|candidate| candidate.key == target.tool)
@@ -1660,7 +1678,9 @@ pub async fn promote_target_to_central(
 /// Profile 2、Profile 4 等，前端据此提示「这个工具有几个账号目录」。
 #[tauri::command]
 pub async fn get_tool_root_instances(
+    store: State<'_, SkillStore>,
 ) -> Result<Vec<crate::core::tool_adapters::SkillRootInstance>, String> {
+    let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut out = Vec::new();
         for adapter in crate::core::tool_adapters::default_tool_adapters() {
@@ -1668,10 +1688,17 @@ pub async fn get_tool_root_instances(
                 &adapter,
             ));
         }
-        out
+        let folders = crate::core::managed_folders::load(&store).map_err(format_anyhow_error)?;
+        out.extend(
+            folders
+                .iter()
+                .filter(|f| f.kind == crate::core::managed_folders::Kind::Account)
+                .map(|f| f.account()),
+        );
+        Ok(out)
     })
     .await
-    .map_err(|err| err.to_string())
+    .map_err(|err| err.to_string())?
 }
 
 /// 一个实例（账号 / Profile 目录）的同步结果。

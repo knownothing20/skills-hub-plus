@@ -1,5 +1,6 @@
 pub mod auto_update;
 pub mod backup;
+pub mod bot_sync;
 pub mod cache_cleanup;
 pub mod cancel_token;
 pub mod central_repo;
@@ -15,7 +16,8 @@ pub mod migration;
 pub mod mirror_check;
 pub mod network_proxy;
 pub mod onboarding;
-pub mod orca;
+pub use bot_sync as orca;
+pub mod managed_folders;
 pub mod overview;
 pub mod peer_sync;
 pub mod safe_fs;

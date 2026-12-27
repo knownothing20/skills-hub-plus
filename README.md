@@ -140,6 +140,14 @@ From our [competitor research](docs/research-competitors-2026-10.md) (skills-man
 - **Shield a skill, or a whole tool** — ignore a single Skill during scanning, or freeze an entire software (scan + sync + reconcile) while whitelisting named exceptions inside it. Nothing is deleted either way.
 - **Version letters & conflict review**, **backup & restore**, **scheduled auto-updates**, **cloud builds** — see the sections above.
 
+## Managing bots and accounts
+
+Open **Bot Management** or **Multi-account Management** from the library. Orca bots and Doubao Work profiles are discovered automatically. For another app, register the app name, a bot or account name and its existing, dedicated local Skills folder. Registration alone assigns nothing.
+
+- Bots receive lightweight `hub-*/SKILL.md` references. The app must support reading the referenced local files. Each bot can follow the cross-app shared list, opt out of individual entries or receive separate assignments.
+- Accounts receive independent copies through peer sync. A manual registration identifies a directory, not a login. Never reuse one folder for multiple identities.
+- Remove assignments and leave shared lists before unregistering. Unregistering keeps the directory. A missing or replaced directory is skipped until its identity can be verified.
+
 ## Reading the skill list
 
 Each row reads left to right: name & description → tag / scope badges → **origin

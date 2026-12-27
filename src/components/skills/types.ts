@@ -147,6 +147,8 @@ export type AccountIdentityDto = {
 }
 
 export type SkillRootInstanceDto = {
+  provider?: string | null
+  manual?: boolean
   tool: string
   /** 账号目录名（Default / Profile 4），单实例工具为空 */
   label: string
@@ -383,22 +385,24 @@ export type LibraryOverviewDto = {
   files_read: number
   bytes_read: number
 }
-export type OrcaRules = { follow: boolean; include: string[]; exclude: string[] }
-export type OrcaState = 'synced' | 'pending' | 'unavailable' | 'conflict' | 'error'
-export type OrcaBot = {
+export type BotRules = { follow: boolean; include: string[]; exclude: string[] }
+export type BotState = 'synced' | 'pending' | 'unavailable' | 'conflict' | 'error'
+export type ManagedBot = {
+  provider: string
+  manual: boolean
   key: string
   name: string
   folder: string
   engine: string
-  rules: OrcaRules
+  rules: BotRules
   local: Record<string, string>
-  states: Record<string, OrcaState>
+  states: Record<string, BotState>
 }
-export type OrcaOverview = {
+export type BotOverview = {
   revision: number
   shared: string[]
-  skills: { id: string; name: string; version: string | null; codex: boolean; ready: boolean }[]
-  bots: OrcaBot[]
+  skills: { id: string; name: string; version: string | null; codex: boolean; ready: boolean; folder_ready: boolean }[]
+  bots: ManagedBot[]
   skipped: number
   offline: number
 }

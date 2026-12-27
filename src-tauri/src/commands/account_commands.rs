@@ -3,6 +3,7 @@ use super::common::{format_anyhow_error, now_ms, runtime_tool_by_key};
 use super::sync_commands::{move_owned_enable_target_to_trash, stage_enable_copy};
 use crate::core::{
     central_repo::resolve_central_repo_path,
+    managed_folders,
     onboarding::{is_skill_whitelisted, is_tool_ignored},
     peer_sync::{checked_snapshot, lock_peer_sync},
     safe_fs::{
@@ -49,7 +50,18 @@ fn verify_account(row: &SkillRootInstance, user_id: &str) -> Result<()> {
     Ok(())
 }
 
-fn resolve_account(tool: &str, label: &str, user_id: &str) -> Result<SkillRootInstance> {
+fn resolve_account(
+    store: &SkillStore,
+    tool: &str,
+    label: &str,
+    user_id: &str,
+) -> Result<SkillRootInstance> {
+    if managed_folders::is_folder_account(tool) {
+        let row = managed_folders::account(store, tool)?.account();
+        ensure!(row.label == label, "ACCOUNT_CHANGED");
+        verify_account(&row, user_id)?;
+        return Ok(row);
+    }
     let adapter = adapter_by_key(tool).ok_or_else(|| anyhow::anyhow!("ACCOUNT_UNKNOWN"))?;
     let rule = adapter
         .instance_rule
@@ -84,16 +96,28 @@ fn binding(id: &str) -> String {
 }
 
 pub(crate) fn verify_bound_target(store: &SkillStore, target: &SkillTargetRecord) -> Result<()> {
-    if target.scope != "global" || !matches!(target.tool.as_str(), "doubao_work" | "doubao") {
+    if target.scope != "global" || !managed_folders::is_account_tool(&target.tool) {
+        return Ok(());
+    }
+    if managed_folders::is_folder_account(&target.tool) {
+        let folder = managed_folders::account(store, &target.tool)?;
+        ensure!(
+            target.instance.is_empty()
+                && Path::new(&target.target_path).parent() == Some(folder.root.as_path()),
+            "ACCOUNT_PATH"
+        );
         return Ok(());
     }
     if let Some(user) = store.get_setting(&binding(&target.id))? {
         let label = if target.instance.is_empty() {
-            "Default"
+            adapter_by_key(&target.tool)
+                .and_then(|a| a.instance_rule)
+                .ok_or_else(|| anyhow::anyhow!("ACCOUNT_UNKNOWN"))?
+                .primary_label
         } else {
             &target.instance
         };
-        let row = resolve_account(&target.tool, label, &user)?;
+        let row = resolve_account(store, &target.tool, label, &user)?;
         ensure!(
             Path::new(&target.target_path).parent() == Some(Path::new(&row.path)),
             "ACCOUNT_PATH"
@@ -112,13 +136,14 @@ pub async fn set_account_skill(
     tauri::async_runtime::spawn_blocking(move || {
         let _mutation = lock_central_mutation()?;
         let _sync = lock_peer_sync()?;
-        let row = resolve_account(&change.tool, &change.label, &change.user_id)?;
+        let row = resolve_account(&store, &change.tool, &change.label, &change.user_id)?;
         let skill = store
             .get_skill_by_id(&change.skill_id)?
             .ok_or_else(|| anyhow::anyhow!("ACCOUNT_CHANGED"))?;
         if change.assign {
             ensure!(
-                runtime_tool_by_key(&store, &row.tool)?.installed,
+                managed_folders::is_folder_account(&row.tool)
+                    || runtime_tool_by_key(&store, &row.tool)?.installed,
                 "ACCOUNT_DISABLED"
             );
             ensure!(
@@ -268,6 +293,8 @@ mod tests {
         let path = root.join(label);
         fs::create_dir(&path).unwrap();
         SkillRootInstance {
+            provider: Some("test_profiles".into()),
+            manual: false,
             tool: "test_profiles".into(),
             label: label.into(),
             path: path.to_string_lossy().to_string(),
@@ -351,6 +378,31 @@ mod tests {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].instance, "");
 
+        let other = root.join("another-app/skills");
+        fs::create_dir_all(&other)?;
+        let registration = managed_folders::register(
+            &store,
+            &central,
+            managed_folders::Registration {
+                kind: managed_folders::Kind::Account,
+                provider: "Another App".into(),
+                name: "Office".into(),
+                root: other.clone(),
+            },
+        )?;
+        let manual = resolve_account(&store, &registration.key, "Another App", &registration.key)?;
+        assert!(manual.manual);
+        assert!(resolve_account(&store, &registration.key, "Another App", "wrong").is_err());
+        apply(&store, &central, &skill, &manual, &change(&manual, true))?;
+        assert!(managed_folders::unregister(&store, &registration.key).is_err());
+        fs::write(source.join("SKILL.md"), "v3.1")?;
+        reconcile_skill(&store, &skill, false)?;
+        assert_eq!(fs::read_to_string(other.join("sample/SKILL.md"))?, "v3.1");
+        apply(&store, &central, &skill, &manual, &change(&manual, false))?;
+        managed_folders::unregister(&store, &registration.key)?;
+        assert!(other.is_dir());
+        assert_eq!(fs::read_to_string(&file_a)?, "v3.1");
+
         // An unavailable bound profile cannot freeze the other accounts.
         let mut offline = row(root, "Profile 9000000");
         offline.tool = "doubao_work".into();
@@ -359,7 +411,7 @@ mod tests {
         fs::write(source.join("SKILL.md"), "v4")?;
         reconcile_skill(&store, &skill, false)?;
         assert_eq!(fs::read_to_string(&file_a)?, "v4");
-        assert_eq!(fs::read_to_string(&offline_file)?, "v3");
+        assert_eq!(fs::read_to_string(&offline_file)?, "v3.1");
         let id = store
             .get_skill_target_instance(&skill.id, &offline.tool, "global", None, &offline.instance)?
             .unwrap()

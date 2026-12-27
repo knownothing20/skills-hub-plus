@@ -3,7 +3,7 @@ import TitleBar from './TitleBar'
 import Sidebar from './Sidebar'
 import type { TFunction } from 'i18next'
 
-type ManagementTab = 'tags' | 'tools' | 'orca' | 'accounts'
+type ManagementTab = 'tags' | 'tools' | 'bots' | 'accounts'
 
 type HeaderProps = {
   activeView: 'myskills' | 'explore' | 'detail' | 'settings' | 'manage' | 'library'

@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import type { TFunction } from 'i18next'
 
-type ManagementTab = 'tags' | 'tools' | 'orca' | 'accounts'
+type ManagementTab = 'tags' | 'tools' | 'bots' | 'accounts'
 
 type SidebarProps = {
   activeView: 'myskills' | 'explore' | 'detail' | 'settings' | 'manage' | 'library'
@@ -128,9 +128,9 @@ const Sidebar = ({
         <span>{t('manageTabs.tools')}</span>
         {!collapsed && <em>{toolCount}</em>}
       </button>
-      {(['orca', 'accounts'] as const).map(tab => {
-        const count = tab === 'orca' ? botCount : accountCount
-        const Icon = tab === 'orca' ? Bot : Users
+      {(['bots', 'accounts'] as const).map(tab => {
+        const count = tab === 'bots' ? botCount : accountCount
+        const Icon = tab === 'bots' ? Bot : Users
         return <button key={tab} type="button"
           className={activeView === 'manage' && managementTab === tab ? 'active' : ''}
           onClick={() => onManagementTabChange(tab)} title={t('manageTabs.' + tab)}

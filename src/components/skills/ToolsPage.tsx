@@ -65,7 +65,7 @@ const createAvatarDataUrl = (file: File) =>
   })
 
 type ToolsPageProps = {
-  onManage: (tab: 'orca' | 'accounts') => void
+  onManage: (tab: 'bots' | 'accounts', tool?: string) => void
   toolStatus: ToolStatusDto | null
   toolConfig: ToolConfigDto | null
   onToolConfigChange: (config: ToolConfigDto) => Promise<boolean>
@@ -342,9 +342,9 @@ const ToolsPage = ({
             })}
           </div>
         ) : null}
-        {(instancesByTool[tool.key]?.length ?? 0) > 1 ? (
+        {instancesByTool[tool.key]?.some(r => r.provider && r.label) ? (
           <div className="tool-card-instances">
-            <button className="assignment-link" type="button" onClick={() => onManage('accounts')}>{t('manageTabs.accounts')} →</button>
+            <button className="assignment-link" type="button" onClick={() => onManage('accounts', tool.key)}>{t('manageTabs.accounts')} →</button>
             <div className="tool-card-instances-head">
               {t('toolInstances.title', {
                 count: instancesByTool[tool.key].length,
@@ -468,7 +468,7 @@ const ToolsPage = ({
         </div>
 
         <div className="assignment-links">
-          <button type="button" onClick={() => onManage('orca')}>{t('orca.title')} →</button>
+          <button type="button" onClick={() => onManage('bots')}>{t('bots.title')} →</button>
           <button type="button" onClick={() => onManage('accounts')}>{t('accounts.title')} →</button>
         </div>
         <div className="tools-content-grid">

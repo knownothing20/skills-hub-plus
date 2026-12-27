@@ -336,7 +336,7 @@ fn reconcile_with_copy(
         let path = PathBuf::from(&target.target_path);
         // Do not read or propagate through a profile that has switched accounts.
         let account =
-            target.scope == "global" && matches!(target.tool.as_str(), "doubao_work" | "doubao");
+            target.scope == "global" && super::managed_folders::is_account_tool(&target.tool);
         let pause_key = format!("account_paused_v1:{}", target.id);
         let paused = if account {
             store.get_setting(&pause_key)?.filter(|s| !s.is_empty())

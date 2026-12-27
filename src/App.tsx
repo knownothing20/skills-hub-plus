@@ -5,7 +5,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import OrcaPanel from './components/skills/OrcaPanel'
+import BotPanel from './components/skills/BotPanel'
 import AccountsPanel from './components/skills/AccountsPanel'
 import { accountRows } from './components/skills/accountRules'
 import { Bot, Users, RefreshCw } from 'lucide-react'
@@ -86,7 +86,7 @@ import type {
 
 
 type ActiveView = 'myskills' | 'explore' | 'detail' | 'settings' | 'manage' | 'library'
-type ManagementTab = 'tags' | 'tools' | 'orca' | 'accounts'
+type ManagementTab = 'tags' | 'tools' | 'bots' | 'accounts'
 
 function App() {
   const { t } = useTranslation()
@@ -111,11 +111,13 @@ function App() {
   // 每个工具实际有几个「可用」账号目录：卡片据此在图标右下角显示覆盖数
   const [botCount, setBotCount] = useState<number>()
   const [accountCount, setAccountCount] = useState<number>()
+  const [accountTools, setAccountTools] = useState<Set<string>>(new Set())
+  const [accountTool, setAccountTool] = useState('')
   const [accountSearch, setAccountSearch] = useState('')
   useEffect(() => {
     if (!isTauri) return
     let live = true
-    void invokeTauri<{ bots: unknown[] }>('orca_overview').then(view => {
+    void invokeTauri<{ bots: unknown[] }>('bot_overview').then(view => {
       if (live) setBotCount(view.bots.length)
     }).catch(() => undefined)
     return () => { live = false }
@@ -393,6 +395,7 @@ function App() {
         )
         if (cancelled) return
         setAccountCount(accountRows(rows).length)
+        setAccountTools(new Set(rows.filter(r => r.provider).map(r => r.tool)))
         const totals: Record<string, number> = {}
         const signedOut: Record<string, number> = {}
         for (const row of rows) {
@@ -1244,7 +1247,8 @@ function App() {
           ? { className: 'healthy', label: t('stats.allNormal') }
           : { className: 'idle', label: t('stats.enabledCount', { count: enabledSkillCount }) }
 
-  const handleManagementTabChange = (tab: ManagementTab, search = '') => {
+  const handleManagementTabChange = (tab: ManagementTab, search = '', tool = '') => {
+    setAccountTool(tool)
     setAccountSearch(search)
     setShowAddModal(false)
     setManagementTab(tab)
@@ -1343,7 +1347,7 @@ function App() {
             {libraryHealth ? (
               <div className="library-health-row">
               <div className="assignment-links">
-                <button type="button" onClick={() => handleManagementTabChange('orca')}><Bot size={16} />{t('manageTabs.orca')} {botCount}</button>
+                <button type="button" onClick={() => handleManagementTabChange('bots')}><Bot size={16} />{t('manageTabs.bots')} {botCount}</button>
                 <button type="button" onClick={() => handleManagementTabChange('accounts')}><Users size={16} />{t('manageTabs.accounts')} {accountCount}</button>
               </div>
               <button
@@ -1498,8 +1502,8 @@ function App() {
               onIgnoreSkill={handleIgnorePrompt}
               onToggleSkillEnabled={handleToggleSkillEnabled}
               onToggleTool={(skill, tool) => {
-                if (tool === 'doubao_work' && getSkillScope(skill) === 'global') {
-                  handleManagementTabChange('accounts', skill.name)
+                if (accountTools.has(tool) && getSkillScope(skill) === 'global') {
+                  handleManagementTabChange('accounts', skill.name, tool)
                 } else handleToggleToolForSkill(skill, tool)
               }}
               onSyncToolWithMode={handleSyncToolWithMode}
@@ -1650,18 +1654,18 @@ function App() {
                   onDeleteTag={handleDeleteTag}
                   t={t}
                 />
-              ) : managementTab === 'orca' ? (
-                <OrcaPanel t={t} onCount={setBotCount} onImportLocal={path => {
+              ) : managementTab === 'bots' ? (
+                <BotPanel t={t} onCount={setBotCount} onImportLocal={path => {
                   handleOpenAdd('local')
                   setLocalPath(path)
                 }} />
               ) : managementTab === 'accounts' ? (
-                <AccountsPanel t={t} skills={managedSkills} initialSearch={accountSearch}
+                <AccountsPanel t={t} skills={managedSkills} initialSearch={accountSearch} initialTool={accountTool}
                   onCount={setAccountCount} onRefresh={loadManagedSkills} />
               ) : (
                 <ToolsPage
                   embedded
-                  onManage={handleManagementTabChange}
+                  onManage={(tab, tool) => handleManagementTabChange(tab, '', tool)}
                   toolStatus={toolStatus}
                   toolConfig={toolConfig}
                   onToolConfigChange={handleToolConfigChange}

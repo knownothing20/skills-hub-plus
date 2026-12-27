@@ -229,3 +229,84 @@ fn redirected_root_is_never_written() {
     assert_eq!(view.skipped, 1);
     assert!(!h.join("library/hub-demo").exists());
 }
+
+#[test]
+fn directory_bot_shares_policy_without_touching_native_bots() -> Result<()> {
+    let (temp, store) = fixture();
+    let home = temp.path();
+    let root = home.join("example/skills");
+    fs::create_dir_all(&root)?;
+    let add = |path: PathBuf, kind| {
+        managed_folders::register(
+            &store,
+            &home.join("library"),
+            managed_folders::Registration {
+                kind,
+                provider: "Example".into(),
+                name: "Reviewer".into(),
+                root: path,
+            },
+        )
+    };
+    let registration = add(root.clone(), Kind::Bot)?;
+    assert!(add(root.clone(), Kind::Account).is_err());
+    assert!(add(home.join("library"), Kind::Account).is_err());
+    assert!(add(home.join("example"), Kind::Bot).is_err());
+    let before = run(&store, home, None, false)?;
+    assert_eq!(before.bots.len(), 3);
+    assert_eq!(before.bots[2].key, registration.key);
+    assert!(before.bots[2].manual);
+    assert!(!before.bots[2].rules.follow);
+    run(
+        &store,
+        home,
+        Some(Change::Shared {
+            revision: 0,
+            skills: Set::from(["s".to_string()]),
+        }),
+        true,
+    )?;
+    configure(&store, home, 2, true, 0);
+    let file = root.join("hub-demo/SKILL.md");
+    let text = fs::read_to_string(&file)?;
+    assert!(!text.contains("Orca"));
+    assert!(text.contains("library/demo/SKILL.md"));
+    assert!(!home.join(".orca/bots/bot/skills/hub-demo").exists());
+    assert!(managed_folders::unregister(&store, &registration.key).is_err());
+    publish(home, &store, "3.0.0");
+    run(&store, home, None, true)?;
+    assert!(fs::read_to_string(&file)?.contains("3.0.0"));
+    configure(&store, home, 2, true, -1);
+    assert!(!file.exists());
+    configure(&store, home, 2, false, 0);
+    managed_folders::unregister(&store, &registration.key)?;
+    assert!(root.is_dir());
+    assert_eq!(run(&store, home, None, false)?.bots.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn replaced_directory_never_receives_an_old_assignment() -> Result<()> {
+    let (temp, store) = fixture();
+    let home = temp.path();
+    let root = home.join("sample-bot");
+    fs::create_dir(&root)?;
+    managed_folders::register(
+        &store,
+        &home.join("library"),
+        managed_folders::Registration {
+            kind: Kind::Bot,
+            provider: "Example".into(),
+            name: "One".into(),
+            root: root.clone(),
+        },
+    )?;
+    configure(&store, home, 2, false, 1);
+    fs::rename(&root, home.join("original"))?;
+    fs::create_dir(&root)?;
+    let overview = run(&store, home, None, true)?;
+    assert_eq!(overview.skipped, 1);
+    assert_eq!(overview.offline, 1);
+    assert!(!root.join("hub-demo").exists());
+    Ok(())
+}

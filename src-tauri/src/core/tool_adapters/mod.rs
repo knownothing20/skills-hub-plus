@@ -190,6 +190,13 @@ pub fn save_tool_config(store: &SkillStore, config: ToolConfig) -> Result<ToolCo
     let _mutation_guard = lock_central_mutation()?;
     let previous = load_tool_config(store)?;
     let config = sanitize_tool_config(config)?;
+    let folders = super::managed_folders::load(store)?;
+    for custom in &config.custom_tools {
+        let root = expand_custom_tool_path(&custom.skills_dir)?;
+        for folder in &folders {
+            super::managed_folders::ensure_separate(&root, &folder.root)?;
+        }
+    }
     let serialized = serde_json::to_string(&config)?;
     let plans = preflight_changed_custom_tool_targets(store, &previous, &config)?;
     let created_roots = prepare_custom_tool_roots(&config, &plans)?;
@@ -1182,7 +1189,7 @@ pub fn is_valid_custom_tool_key(key: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-fn expand_custom_tool_path(input: &str) -> Result<PathBuf> {
+pub(super) fn expand_custom_tool_path(input: &str) -> Result<PathBuf> {
     let trimmed = input.trim();
     if trimmed == "~" {
         return dirs::home_dir().context("failed to resolve home directory");
@@ -2037,6 +2044,9 @@ impl InstanceRule {
 /// 一个技能根目录实例（账号 / Profile / 单实例工具的唯一直属目录）。
 #[derive(Clone, Debug, Serialize)]
 pub struct SkillRootInstance {
+    /// Some for tools with an account adapter, even before the first login.
+    pub provider: Option<String>,
+    pub manual: bool,
     pub tool: String,
     /// 展示名：账号目录名（Default / Profile 4），单实例工具为空
     pub label: String,
@@ -2196,7 +2206,7 @@ fn read_profile_names(base: &Path) -> HashMap<String, String> {
     out
 }
 
-fn list_skill_dirs(root: &Path) -> Vec<String> {
+pub(crate) fn list_skill_dirs(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(root) else {
         return out;
@@ -2271,6 +2281,8 @@ pub fn discover_root_instances(adapter: &ToolAdapter) -> Vec<SkillRootInstance> 
                         account.signed_in
                     );
                     out.push(SkillRootInstance {
+                        provider: Some(adapter.display_name.into()),
+                        manual: false,
                         tool: adapter.id.as_key().to_string(),
                         // 主实例沿用空串，与 skill_targets.instance 的历史口径保持一致
                         instance: if is_primary {
@@ -2296,6 +2308,8 @@ pub fn discover_root_instances(adapter: &ToolAdapter) -> Vec<SkillRootInstance> 
 
     if out.is_empty() {
         out.push(SkillRootInstance {
+            provider: adapter.instance_rule.map(|_| adapter.display_name.into()),
+            manual: false,
             tool: adapter.id.as_key().to_string(),
             label: String::new(),
             instance: String::new(),
