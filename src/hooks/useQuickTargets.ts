@@ -1,9 +1,9 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invokeTauri, isTauri } from './useTauriInvoke'
-import type { BotOverview, ManagedSkill, SkillRootInstanceDto } from '../components/skills/types'
+import type { BotOverview, ManagedSkill, SkillRootInstanceDto, ToolOption } from '../components/skills/types'
 import { cellFor, groupTargets } from '../components/skills/quickRules'
 
-export function useQuickTargets(skills: ManagedSkill[], view: string, updateSkills: (next: ManagedSkill[]) => void) {
+export function useQuickTargets(skills: ManagedSkill[], view: string, updateSkills: (next: ManagedSkill[]) => void, tools: ToolOption[]) {
   const [rows, setRows] = useState<SkillRootInstanceDto[]>([])
   const [bots, setBots] = useState<BotOverview | null>(null)
   const [accountError, setAccountError] = useState(false)
@@ -55,7 +55,7 @@ export function useQuickTargets(skills: ManagedSkill[], view: string, updateSkil
     }
   }
 
-  const groups = useMemo(() => groupTargets(rows, bots), [rows, bots])
+  const groups = useMemo(() => groupTargets(rows, bots, tools), [rows, bots, tools])
   return { groups, rows, bots, reading, writing, accountError, botError, refresh, write }
 }
 

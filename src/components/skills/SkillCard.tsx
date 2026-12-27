@@ -1,7 +1,6 @@
-import { memo, useContext, useState } from 'react'
-import { cellFor } from './quickRules'
+import { memo, useContext, useState, type MouseEventHandler } from 'react'
 import { QuickContext } from '../../hooks/useQuickTargets'
-import { AppAssignments, ChoicePopup } from './QuickAssignments'
+import { AppAssignments } from './QuickAssignments'
 import { Copy, RefreshCw, Tag, Trash2, Box, ShieldOff, Crown, Share2, AlertTriangle, FilePlus2, Pencil } from 'lucide-react'
 import { openFolder } from '../../hooks/useTauriInvoke'
 import type { TFunction } from 'i18next'
@@ -109,9 +108,7 @@ const SkillCard = ({
   const description = skill.description?.trim() || ''
   const scope = getSkillScope(skill)
   const quick = useContext(QuickContext)
-  const [chooser, setChooser] = useState<{ id: string; anchor: DOMRect }>()
   const groups = scope === 'global' && !bulkMode ? quick?.groups ?? [] : []
-  const openGroup = groups.find(g => g.id === chooser?.id)
   const projectCount = getSkillProjects(skill).length
   const enabled = skill.enabled !== false
   const updateable = isSkillUpdateable(skill)
@@ -432,7 +429,6 @@ const SkillCard = ({
 
       <div className="skill-card-footer">
         <div className="skill-tools-block">
-          {chooser && openGroup && <ChoicePopup group={openGroup} skill={skill} anchor={chooser.anchor} close={() => setChooser(undefined)}/>}
           {(() => {
             const externalTools = installedTools.filter(tool => tool.id !== 'agents' &&
               (scope === 'global' || tool.supports_project_scope !== false))
@@ -500,17 +496,73 @@ const SkillCard = ({
                 ? staleBySkillTool?.get(`${skill.name}/${tool.id}`)
                 : undefined
 
-              // 多账号工具：图标右上角直接标出「已覆盖账号数 / 可用账号数」。
-              // instanceCount 只数「该账号确实有这个技能」的记录，而 denominator
-              // 只算已登录的账号目录 —— 已登出的账号同步时会跳过（
-              // instance_accepts_sync），把它算进分母会让用户注销账号后仍看到
-              // 旧总数，误以为自己还有那么多账号。
-              const instanceCount = group && quick
-                ? group.members.filter(member => cellFor(skill, member, quick.bots).on).length
-                : scopeTargets.filter(
+              const openToolMenu: MouseEventHandler<HTMLButtonElement> = (e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                if (!enabled) return
+                setContextMenu({
+                  x: e.clientX,
+                  y: e.clientY,
+                  tool,
+                  skill,
+                  synced,
+                  isOwner: role === 'owner',
+                  role: role ?? undefined,
+                  instance: target?.instance,
+                  targetPath: target?.target_path,
+                })
+              }
+              const decorations = <>
+                  {(() => {
+                    const key = target
+                      ? target.instance
+                        ? `${tool.id}#${target.instance}`
+                        : tool.id
+                      : tool.id
+                    const label = versionLabels?.[key]
+                    if (label) {
+                      const isLatest = label === 'A'
+                      return (
+                        <span
+                          className={`version-badge${isLatest ? ' is-latest' : ' is-older'}`}
+                          aria-label={t('card.versionBadgeAria', { version: label })}
+                          title={`${t('card.versionBadgeTitle', { version: label })}${
+                            isLatest ? t('card.latestSuffix') : ''
+                          }`}
+                        >
+                          {label}
+                        </span>
+                      )
+                    }
+                    return staleInfo ? (
+                      <span className="stale-badge" aria-hidden="true">
+                        !
+                      </span>
+                    ) : null
+                  })()}
+                  {role === 'owner' && (
+                    <span
+                      className="owner-crown"
+                      title={
+                        ownerToolLabel
+                          ? t('roleOwnerAt', { tool: ownerToolLabel })
+                          : t('roleOwner')
+                      }
+                    >
+                      <Crown size={9} />
+                    </span>
+                  )}
+              </>
+              if (group) {
+                return <AppAssignments key={tool.id} skill={skill} group={group} onContextMenu={openToolMenu}>
+                  {decorations}
+                </AppAssignments>
+              }
+
+              const instanceCount = scopeTargets.filter(
                 (tg) => tg.tool === tool.id && isActiveSkillTarget(tg),
               ).length
-              const instanceTotal = group?.members.length ?? toolInstanceTotals?.[tool.id] ?? 1
+              const instanceTotal = toolInstanceTotals?.[tool.id] ?? 1
               const signedOutCount = toolSignedOutCounts?.[tool.id] ?? 0
               // 只在「这个技能确实进了至少一个账号目录」时才标数字。
               // 否则多账户工具会给整库每个技能都挂一个 0，噪音太大。
@@ -551,7 +603,7 @@ const SkillCard = ({
                     staleInfo ? ' has-stale' : ''
                   }`}
                   type="button"
-                  title={group ? t('quick.open', { name: tool.label, count: instanceCount, total: group.members.length }) : `${tool.label}${
+                  title={`${tool.label}${
                     role !== 'owner' && roleLabel ? ` · ${roleLabel}` : ''
                   } · ${
                     staleInfo
@@ -562,17 +614,11 @@ const SkillCard = ({
                           : t('stale.conflictTitle')
                       : stateLabel
                   }${instanceSuffix} ${t('card.rightClickMore')}`}
-                  aria-label={group ? t('quick.open', { name: tool.label, count: instanceCount, total: group.members.length }) : `${tool.label}${
+                  aria-label={`${tool.label}${
                     role !== 'owner' && roleLabel ? ` · ${roleLabel}` : ''
                   } · ${stateLabel}`}
                   aria-pressed={synced}
-                  aria-haspopup={group ? 'dialog' : undefined}
-                  aria-expanded={group ? openGroup === group : undefined}
-                  onClick={event => {
-                    if (group) {
-                      setChooser({ id: group.id, anchor: event.currentTarget.getBoundingClientRect() })
-                      return
-                    }
+                  onClick={() => {
                     if (!enabled) return
                     if (staleInfo) {
                       if (staleInfo.verdict === 'behind') {
@@ -584,22 +630,7 @@ const SkillCard = ({
                     }
                     onToggleTool(skill, tool.id)
                   }}
-                  onContextMenu={(e) => {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    if (!enabled) return
-                    setContextMenu({
-                      x: e.clientX,
-                      y: e.clientY,
-                      tool,
-                      skill,
-                      synced,
-                      isOwner: role === 'owner',
-                      role: role ?? undefined,
-                      instance: target?.instance,
-                      targetPath: target?.target_path,
-                    })
-                  }}
+                  onContextMenu={openToolMenu}
                   disabled={!enabled}
                 >
                   <ToolIcon
@@ -607,33 +638,7 @@ const SkillCard = ({
                     label={tool.label}
                     avatar={tool.avatar}
                   />
-                  {(() => {
-                    const key = target
-                      ? target.instance
-                        ? `${tool.id}#${target.instance}`
-                        : tool.id
-                      : tool.id
-                    const label = versionLabels?.[key]
-                    if (label) {
-                      const isLatest = label === 'A'
-                      return (
-                        <span
-                          className={`version-badge${isLatest ? ' is-latest' : ' is-older'}`}
-                          aria-label={t('card.versionBadgeAria', { version: label })}
-                          title={`${t('card.versionBadgeTitle', { version: label })}${
-                            isLatest ? t('card.latestSuffix') : ''
-                          }`}
-                        >
-                          {label}
-                        </span>
-                      )
-                    }
-                    return staleInfo ? (
-                      <span className="stale-badge" aria-hidden="true">
-                        !
-                      </span>
-                    ) : null
-                  })()}
+                  {decorations}
                   {showInstanceBadge ? (
                     <span
                       className={`instance-badge${
@@ -644,18 +649,6 @@ const SkillCard = ({
                       {instanceCount}
                     </span>
                   ) : null}
-                  {role === 'owner' && (
-                    <span
-                      className="owner-crown"
-                      title={
-                        ownerToolLabel
-                          ? t('roleOwnerAt', { tool: ownerToolLabel })
-                          : t('roleOwner')
-                      }
-                    >
-                      <Crown size={9} />
-                    </span>
-                  )}
                   {synced && role !== 'owner' && (
                     <span
                       className="sync-mode-badge badge-copy"

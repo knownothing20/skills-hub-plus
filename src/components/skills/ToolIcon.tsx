@@ -43,6 +43,8 @@ import droidLogo from '../../assets/tools/droid.svg'
 import iflowLogo from '../../assets/tools/iflow.svg'
 import kodeLogo from '../../assets/tools/kode.svg'
 import muxLogo from '../../assets/tools/mux.svg'
+// Original 64px PNG from Orca's Windows application icon.
+import orcaLogo from '../../assets/tools/orca.png'
 import neovateLogo from '../../assets/tools/neovate.svg'
 import pochiLogo from '../../assets/tools/pochi.svg'
 import zcodeLogo from '../../assets/tools/zcode.svg'
@@ -95,6 +97,7 @@ const logoByToolKey: Record<string, string> = {
   openclaude: claudeLogo,
   opencode: openCodeLogo,
   openhands: openHandsLogo,
+  orca: orcaLogo,
   pi: inflectionLogo,
   pochi: pochiLogo,
   qoder: qoderLogo,
@@ -146,9 +149,9 @@ const getInitials = (label: string) =>
     .toUpperCase()
 
 const ToolIcon = ({ toolKey, label, avatar, className = '' }: ToolIconProps) => {
-  const logo = avatar || logoByToolKey[toolKey]
+  const logo = avatar || (Object.hasOwn(logoByToolKey, toolKey) ? logoByToolKey[toolKey] : undefined)
   const style = {
-    '--tool-brand': fallbackColorByToolKey[toolKey] ?? '#64748b',
+    '--tool-brand': Object.hasOwn(fallbackColorByToolKey, toolKey) ? fallbackColorByToolKey[toolKey] : '#64748b',
   } as CSSProperties
 
   return (

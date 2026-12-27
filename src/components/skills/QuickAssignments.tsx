@@ -1,10 +1,10 @@
-import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useRef, useState, type MouseEventHandler, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Bot, Check, CircleAlert, LoaderCircle, Minus, Plus, RefreshCw, Search, Users, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { QuickContext, type QuickTargets } from '../../hooks/useQuickTargets'
-import { cellFor, groupsFor, type Group, type Member } from './quickRules'
+import { assignmentCoverage, cellFor, groupsFor, softwareIconKey, type Group, type Member } from './quickRules'
 import type { ManagedSkill } from './types'
 import ToolIcon from './ToolIcon'
 import SkillIcon from './SkillIcon'
@@ -101,7 +101,7 @@ function Action({ member, skill, targets, list = false }: {
   </>
 }
 
-export function ChoicePopup({ group, anchor, skill, close }: {
+function ChoicePopup({ group, anchor, skill, close }: {
   group: Group; anchor: DOMRect; skill: ManagedSkill; close: () => void
 }) {
   const { t } = useTranslation()
@@ -115,22 +115,27 @@ export function ChoicePopup({ group, anchor, skill, close }: {
   </Popup>
 }
 
-export function AppAssignments({ skill, group }: {skill: ManagedSkill; group: Group}) {
+function SoftwareIcon({ group, name }: { group: Group; name: string }) {
+  return <ToolIcon toolKey={softwareIconKey(group)} label={name} avatar={group.brand?.avatar}/>
+}
+
+export function AppAssignments({ skill, group, children, onContextMenu }: {
+  skill: ManagedSkill; group: Group; children?: ReactNode; onContextMenu?: MouseEventHandler<HTMLButtonElement>
+}) {
   const { t } = useTranslation()
   const targets = useContext(QuickContext)!
   const [anchor, setAnchor] = useState<DOMRect>()
   const name = group.tool ? t('tools.' + group.tool, { defaultValue: group.provider }) : group.provider
-  const count = group.members.filter(m => cellFor(skill, m, targets.bots).on).length
-  const total = group.members.length
-  const label = t('quick.open', { name, count, total })
-  const onlyBots = group.members.every(m => m.kind === 'bot')
+  const { count, total, paused } = assignmentCoverage(skill, group, targets.bots)
+  const label = t('quick.open', { name, count, total }) + (paused ? t('quick.paused', { count: paused }) : '')
+  const partial = count > 0 && count < total
   return <>
     <button type="button" aria-label={label} title={label} aria-haspopup="dialog" aria-expanded={!!anchor}
-      className={'tool-sync-btn quick-app ' + (count ? 'synced' : 'not-synced')}
-      onClick={e => setAnchor(e.currentTarget.getBoundingClientRect())}>
-      {onlyBots ? <Bot size={15}/> : <ToolIcon toolKey={group.tool ?? ''} label={name}/>}
-      <span className="quick-app-name">{name}</span>
-      <span className={'instance-badge' + (count < total ? ' is-partial' : '')}>{count}/{total}</span>
+      className={'tool-sync-btn assignment-icon ' + (!count ? 'not-synced' : partial ? 'partial' : 'synced')}
+      onContextMenu={onContextMenu} onClick={e => setAnchor(e.currentTarget.getBoundingClientRect())}>
+      <SoftwareIcon group={group} name={name}/>
+      {count > 0 && <span className={'instance-badge' + (partial ? ' is-partial' : '')} aria-hidden="true">{count}</span>}
+      {children}
     </button>
     {anchor && <ChoicePopup group={group} anchor={anchor} skill={skill} close={() => setAnchor(undefined)}/>}
   </>
@@ -169,7 +174,7 @@ export function AssignmentBoard({ kind, targets, skills, initialTool, detailed }
       <div className="quick-providers">
         {groups.map(group => <button key={group.id} type="button" aria-pressed={group === selected}
           onClick={() => { setAdded(''); setProvider(group.id) }}>
-          {bot ? <Bot size={17}/> : <ToolIcon toolKey={group.tool ?? ''} label={group.provider}/>}
+          <SoftwareIcon group={group} name={group.provider}/>
           {group.tool ? t('tools.' + group.tool, { defaultValue: group.provider }) : group.provider}
           <b>{group.members.length}</b>
         </button>)}

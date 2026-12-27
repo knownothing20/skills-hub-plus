@@ -436,6 +436,7 @@ export default {
       '只刷新「主 skill 明确较新且副本无独有文件」的目标；改过的副本永远不自动覆盖。旧快照保存在 backup\\stale-copies，每个技能只保留最近一份。',
   },
   quick: {
+    paused: '（另有 {{count}} 个账号不可用）',
     open: '{{name}} · 已分配 {{count}}/{{total}} · 点击选择',
     botsHint: '点击交叉位置，将这一行的 Skill 分配给对应 Bot。取消只影响该 Bot，共享清单保持不变。',
     accountsHint: '点击账号下的加号立即分配并自动同步。点击对勾可取消，原件和本地独有文件受保护。',

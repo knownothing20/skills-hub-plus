@@ -378,7 +378,7 @@ function App() {
     }
   }, [isTauri, managedSkills])
 
-  const quick = useQuickTargets(managedSkills, activeView + managementTab + detailed, setManagedSkills)
+  const quick = useQuickTargets(managedSkills, activeView + managementTab + detailed, setManagedSkills, tools)
   useEffect(() => {
     if (quick.bots) setBotCount(quick.bots.bots.length)
   }, [quick.bots])

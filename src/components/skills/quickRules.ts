@@ -1,14 +1,14 @@
 import { accountRows, accountState, available, keyOf, nameOf, providerOf } from './accountRules'
 import { assigned, setMode } from './botRules'
-import type { BotOverview, ManagedBot, ManagedSkill, SkillRootInstanceDto as Account } from './types'
+import type { BotOverview, ManagedBot, ManagedSkill, SkillRootInstanceDto as Account, ToolOption } from './types'
 
 export type Member = { id: string; name: string; detail: string } & (
   { kind: 'account'; row: Account } | { kind: 'bot'; bot: ManagedBot }
 )
 
-export type Group = { id: string; provider: string; tool?: string; members: Member[] }
+export type Group = { id: string; provider: string; tool?: string; brand?: ToolOption; members: Member[] }
 
-export function groupTargets(rows: Account[], data: BotOverview | null) {
+export function groupTargets(rows: Account[], data: BotOverview | null, tools: ToolOption[] = []) {
   const groups = new Map<string, Group>()
   function add(provider: string, member: Member, tool?: string) {
     const id = provider.trim().toLowerCase()
@@ -29,6 +29,12 @@ export function groupTargets(rows: Account[], data: BotOverview | null) {
       detail: [bot.folder, bot.engine].filter(Boolean).join(' · '),
     })
   }
+  // A matched logo is presentation only. It must never change the routing key or membership.
+  for (const group of groups.values()) {
+    group.brand = tools.find(tool => tool.id === group.tool)
+      ?? tools.find(tool => tool.id.toLowerCase() === group.id)
+      ?? tools.find(tool => tool.label.trim().toLowerCase() === group.id)
+  }
   return [...groups.values()]
 }
 
@@ -36,6 +42,26 @@ export function groupsFor(groups: Group[], kind: Member['kind']) {
   return groups.map(group => ({
     ...group, members: group.members.filter(member => member.kind === kind),
   })).filter(group => group.members.length)
+}
+
+export function softwareIconKey(group: Group) {
+  return group.brand?.id ?? group.tool ?? group.id.replace(/[ -]+/g, '_')
+}
+
+// Count the effective policy, including shared Bot assignments and individual exclusions.
+// Offline accounts remain visible in the picker but are outside the active denominator.
+export function assignmentCoverage(skill: ManagedSkill, group: Group, data: BotOverview | null) {
+  let count = 0
+  let total = 0
+  for (const member of group.members) {
+    if (member.kind === 'account' && !available(member.row)) continue
+    total++
+    const selected = member.kind === 'bot'
+      ? assigned(member.bot.rules, data?.shared ?? [], skill.id)
+      : accountState(skill, member.row).assigned
+    if (selected) count++
+  }
+  return { count, total, paused: group.members.length - total }
 }
 
 export function cellFor(skill: ManagedSkill, member: Member, data: BotOverview | null) {
