@@ -5,7 +5,10 @@ import {
   useRef,
   useState,
 } from 'react'
-import { RefreshCw } from 'lucide-react'
+import OrcaPanel from './components/skills/OrcaPanel'
+import AccountsPanel from './components/skills/AccountsPanel'
+import { accountRows } from './components/skills/accountRules'
+import { Bot, Users, RefreshCw } from 'lucide-react'
 import './App.css'
 import './figma.css'
 import { useTranslation } from 'react-i18next'
@@ -83,7 +86,7 @@ import type {
 
 
 type ActiveView = 'myskills' | 'explore' | 'detail' | 'settings' | 'manage' | 'library'
-type ManagementTab = 'tags' | 'tools'
+type ManagementTab = 'tags' | 'tools' | 'orca' | 'accounts'
 
 function App() {
   const { t } = useTranslation()
@@ -106,6 +109,17 @@ function App() {
   const [managedSkills, setManagedSkills] = useState<ManagedSkill[]>([])
   const [sharedSkillDirs, setSharedSkillDirs] = useState<SharedSkillDirDto[]>([])
   // 每个工具实际有几个「可用」账号目录：卡片据此在图标右下角显示覆盖数
+  const [botCount, setBotCount] = useState<number>()
+  const [accountCount, setAccountCount] = useState<number>()
+  const [accountSearch, setAccountSearch] = useState('')
+  useEffect(() => {
+    if (!isTauri) return
+    let live = true
+    void invokeTauri<{ bots: unknown[] }>('orca_overview').then(view => {
+      if (live) setBotCount(view.bots.length)
+    }).catch(() => undefined)
+    return () => { live = false }
+  }, [])
   const [toolInstanceTotals, setToolInstanceTotals] = useState<Record<string, number>>({})
   // 已登出但目录仍在的账号数：算不进分母，但要让用户看见它们还占着地方
   const [toolSignedOutCounts, setToolSignedOutCounts] = useState<Record<string, number>>({})
@@ -378,6 +392,7 @@ function App() {
           'get_tool_root_instances',
         )
         if (cancelled) return
+        setAccountCount(accountRows(rows).length)
         const totals: Record<string, number> = {}
         const signedOut: Record<string, number> = {}
         for (const row of rows) {
@@ -1229,7 +1244,8 @@ function App() {
           ? { className: 'healthy', label: t('stats.allNormal') }
           : { className: 'idle', label: t('stats.enabledCount', { count: enabledSkillCount }) }
 
-  const handleManagementTabChange = (tab: ManagementTab) => {
+  const handleManagementTabChange = (tab: ManagementTab, search = '') => {
+    setAccountSearch(search)
     setShowAddModal(false)
     setManagementTab(tab)
     setActiveView('manage')
@@ -1259,6 +1275,7 @@ function App() {
           managementTab={managementTab}
           skillCount={managedSkills.length}
           tagCount={tags.length}
+          botCount={botCount} accountCount={accountCount}
           toolCount={toolStatus?.tools.length ?? 0}
           collapsed={sidebarCollapsed}
           onToggleCollapsed={() => setSidebarCollapsed((collapsed) => !collapsed)}
@@ -1325,6 +1342,10 @@ function App() {
             </section>
             {libraryHealth ? (
               <div className="library-health-row">
+              <div className="assignment-links">
+                <button type="button" onClick={() => handleManagementTabChange('orca')}><Bot size={16} />{t('manageTabs.orca')} {botCount}</button>
+                <button type="button" onClick={() => handleManagementTabChange('accounts')}><Users size={16} />{t('manageTabs.accounts')} {accountCount}</button>
+              </div>
               <button
                 type="button"
                 className={`library-health-bar${libraryHealth.summary.broken_targets > 0 ? ' has-broken' : ''}`}
@@ -1476,7 +1497,11 @@ function App() {
               onDeleteSkill={handleDeletePrompt}
               onIgnoreSkill={handleIgnorePrompt}
               onToggleSkillEnabled={handleToggleSkillEnabled}
-              onToggleTool={handleToggleToolForSkill}
+              onToggleTool={(skill, tool) => {
+                if (tool === 'doubao_work' && getSkillScope(skill) === 'global') {
+                  handleManagementTabChange('accounts', skill.name)
+                } else handleToggleToolForSkill(skill, tool)
+              }}
               onSyncToolWithMode={handleSyncToolWithMode}
               onUnsyncTool={handleUnsyncToolForSkill}
               onPromoteToolToOwner={handlePromoteToolToOwner}
@@ -1625,13 +1650,18 @@ function App() {
                   onDeleteTag={handleDeleteTag}
                   t={t}
                 />
+              ) : managementTab === 'orca' ? (
+                <OrcaPanel t={t} onCount={setBotCount} onImportLocal={path => {
+                  handleOpenAdd('local')
+                  setLocalPath(path)
+                }} />
+              ) : managementTab === 'accounts' ? (
+                <AccountsPanel t={t} skills={managedSkills} initialSearch={accountSearch}
+                  onCount={setAccountCount} onRefresh={loadManagedSkills} />
               ) : (
                 <ToolsPage
                   embedded
-                  onImportLocal={path => {
-                    handleOpenAdd('local')
-                    setLocalPath(path)
-                  }}
+                  onManage={handleManagementTabChange}
                   toolStatus={toolStatus}
                   toolConfig={toolConfig}
                   onToolConfigChange={handleToolConfigChange}

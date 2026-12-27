@@ -102,7 +102,7 @@ fn snapshot(root: &Path) -> Snapshot {
     checked_snapshot(root).unwrap_or_default()
 }
 
-fn checked_snapshot(root: &Path) -> Result<Snapshot> {
+pub(crate) fn checked_snapshot(root: &Path) -> Result<Snapshot> {
     let mut out = Snapshot::new();
     if !root.is_dir() {
         return Ok(out);
@@ -304,6 +304,12 @@ pub fn reconcile_skill(
     })
 }
 
+pub(crate) fn lock_peer_sync() -> Result<std::sync::MutexGuard<'static, ()>> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .map_err(|_| anyhow::anyhow!("sync lock poisoned"))
+}
+
 fn reconcile_with_copy(
     store: &SkillStore,
     skill: &SkillRecord,
@@ -312,10 +318,7 @@ fn reconcile_with_copy(
 ) -> Result<ReconcileOutcome> {
     // CLI and GUI keep their existing confirmation policy. Consume old pending
     // evidence even on conflicts, unchanged inputs and failed reads.
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK
-        .lock()
-        .map_err(|_| anyhow::anyhow!("sync lock poisoned"))?;
+    let _guard = lock_peer_sync()?;
     let previous = pending_slots()
         .lock()
         .map_err(|_| anyhow::anyhow!("pending lock poisoned"))?
@@ -327,9 +330,27 @@ fn reconcile_with_copy(
         .collect();
     let targets = store.list_skill_targets(&skill.id)?;
 
+    let mut catch_up = Vec::new();
     let mut peers: Vec<(String, PathBuf, Snapshot)> = Vec::new();
     for target in &targets {
         let path = PathBuf::from(&target.target_path);
+        // Do not read or propagate through a profile that has switched accounts.
+        let account =
+            target.scope == "global" && matches!(target.tool.as_str(), "doubao_work" | "doubao");
+        let pause_key = format!("account_paused_v1:{}", target.id);
+        let paused = if account {
+            store.get_setting(&pause_key)?.filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        if account && crate::commands::verify_bound_target(store, target).is_err() {
+            // Remember the last common version only once. Other accounts must
+            // keep syncing, even across restarts with this account offline.
+            if paused.is_none() && !baseline.is_empty() {
+                store.set_setting(&pause_key, &snapshot_fingerprint(&baseline))?;
+            }
+            continue;
+        }
         let snap = checked_snapshot(&path)?;
         if snap.is_empty() {
             continue;
@@ -343,6 +364,17 @@ fn reconcile_with_copy(
                 MAX_FILES_PER_SKILL
             );
             return Ok(ReconcileOutcome::TooManyFiles { count: snap.len() });
+        }
+        if let Some(old) = paused {
+            if snap == baseline {
+                store.set_setting(&pause_key, "")?;
+            } else if old == snapshot_fingerprint(&snap) {
+                // A returning unchanged copy is never a new edit.
+                catch_up.push((path.clone(), pause_key));
+            } else {
+                log::warn!("Account edited while unavailable: {}", label_for(target));
+                continue;
+            }
         }
         peers.push((label_for(target), path, snap));
     }
@@ -417,6 +449,33 @@ fn reconcile_with_copy(
         });
         if p.verified.len() != count {
             p.save(store, &key)?;
+        }
+    }
+    if !catch_up.is_empty() {
+        let current = peers
+            .iter()
+            .find(|(_, _, snap)| *snap == baseline)
+            .map(|v| v.1.clone());
+        for (path, paused) in catch_up {
+            let Some(source) = &current else {
+                peers.retain(|p| p.1 != path);
+                continue;
+            };
+            let peer = peers
+                .iter_mut()
+                .find(|v| v.1 == path)
+                .expect("returning peer");
+            anyhow::ensure!(
+                checked_snapshot(&path)? == peer.2 && checked_snapshot(source)? == baseline,
+                "account changed on resume"
+            );
+            copy(source, &path)?;
+            anyhow::ensure!(
+                checked_snapshot(&path)? == baseline,
+                "account restore failed"
+            );
+            peer.2.clone_from(&baseline);
+            store.set_setting(&paused, "")?;
         }
     }
     let edited: Vec<_> = peers
@@ -576,6 +635,7 @@ pub fn push_ignore_rules_to_targets(store: &SkillStore, skill: &SkillRecord) {
     };
     let copy_dirs: Vec<PathBuf> = targets
         .iter()
+        .filter(|t| crate::commands::verify_bound_target(store, t).is_ok())
         .map(|t| PathBuf::from(&t.target_path))
         .filter(|p| p.is_dir() && p != &central)
         .collect();

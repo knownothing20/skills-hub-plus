@@ -1,7 +1,7 @@
 import { memo, type PointerEvent } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
-  ChevronLeft,
+  Bot, Users, ChevronLeft,
   Compass,
   Layers3,
   Library,
@@ -11,13 +11,15 @@ import {
 } from 'lucide-react'
 import type { TFunction } from 'i18next'
 
-type ManagementTab = 'tags' | 'tools'
+type ManagementTab = 'tags' | 'tools' | 'orca' | 'accounts'
 
 type SidebarProps = {
   activeView: 'myskills' | 'explore' | 'detail' | 'settings' | 'manage' | 'library'
   managementTab: ManagementTab
   skillCount: number
   tagCount: number
+  botCount?: number
+  accountCount?: number
   toolCount: number
   collapsed: boolean
   onToggleCollapsed: () => void
@@ -40,7 +42,7 @@ const Sidebar = ({
   managementTab,
   skillCount,
   tagCount,
-  toolCount,
+  botCount, accountCount, toolCount,
   collapsed,
   onToggleCollapsed,
   onOpenSettings,
@@ -126,6 +128,17 @@ const Sidebar = ({
         <span>{t('manageTabs.tools')}</span>
         {!collapsed && <em>{toolCount}</em>}
       </button>
+      {(['orca', 'accounts'] as const).map(tab => {
+        const count = tab === 'orca' ? botCount : accountCount
+        const Icon = tab === 'orca' ? Bot : Users
+        return <button key={tab} type="button"
+          className={activeView === 'manage' && managementTab === tab ? 'active' : ''}
+          onClick={() => onManagementTabChange(tab)} title={t('manageTabs.' + tab)}
+          aria-label={t('manageTabs.' + tab)}>
+          <Icon size={18} /><span>{t('manageTabs.' + tab)}</span>
+          {!collapsed && count !== undefined && <em>{count}</em>}
+        </button>
+      })}
     </nav>
 
     <div className="sidebar-spacer" />

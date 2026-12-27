@@ -18,7 +18,6 @@ import type {
   SkillRootInstanceDto,
 } from './types'
 import ToolIcon from './ToolIcon'
-import OrcaPanel from './OrcaPanel'
 
 const AVATAR_INPUT_MAX_BYTES = 2 * 1024 * 1024
 const AVATAR_SIZE = 128
@@ -66,7 +65,7 @@ const createAvatarDataUrl = (file: File) =>
   })
 
 type ToolsPageProps = {
-  onImportLocal: (path: string) => void
+  onManage: (tab: 'orca' | 'accounts') => void
   toolStatus: ToolStatusDto | null
   toolConfig: ToolConfigDto | null
   onToolConfigChange: (config: ToolConfigDto) => Promise<boolean>
@@ -76,7 +75,7 @@ type ToolsPageProps = {
 }
 
 const ToolsPage = ({
-  onImportLocal,
+  onManage,
   toolStatus,
   toolConfig,
   onToolConfigChange,
@@ -345,6 +344,7 @@ const ToolsPage = ({
         ) : null}
         {(instancesByTool[tool.key]?.length ?? 0) > 1 ? (
           <div className="tool-card-instances">
+            <button className="assignment-link" type="button" onClick={() => onManage('accounts')}>{t('manageTabs.accounts')} →</button>
             <div className="tool-card-instances-head">
               {t('toolInstances.title', {
                 count: instancesByTool[tool.key].length,
@@ -467,7 +467,10 @@ const ToolsPage = ({
           </div>
         </div>
 
-        <OrcaPanel t={t} onImportLocal={onImportLocal} />
+        <div className="assignment-links">
+          <button type="button" onClick={() => onManage('orca')}>{t('orca.title')} →</button>
+          <button type="button" onClick={() => onManage('accounts')}>{t('accounts.title')} →</button>
+        </div>
         <div className="tools-content-grid">
         <section className="tools-panel">
           <div className="tools-panel-head">

@@ -518,6 +518,7 @@ pub fn run() {
             commands::get_peer_version_map,
             commands::reconcile_skill_now,
             commands::reconcile_all_now,
+            commands::set_account_skill,
             commands::orca_overview,
             commands::orca_configure,
             commands::orca_sync,

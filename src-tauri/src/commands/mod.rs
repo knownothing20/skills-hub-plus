@@ -1,3 +1,5 @@
+pub mod account_commands;
+pub use account_commands::*;
 pub mod auto_update_commands;
 pub mod common;
 pub mod health_commands;

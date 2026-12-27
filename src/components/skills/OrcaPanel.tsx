@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Bot, ChevronDown, RefreshCw } from 'lucide-react'
+import { Bot, Layers3, RefreshCw } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import { invokeTauri } from '../../hooks/useTauriInvoke'
 import type { OrcaOverview, OrcaRules } from './types'
@@ -35,7 +35,12 @@ export function OrcaEditor({ data, t, busy, submit, selectedKey, setSelectedKey,
     setDraft(null)
   }
   const current = (id: string) => data.skills.some(s => s.id === id)
+  const [confirmDrop, setConfirmDrop] = useState(false)
+  const removes = data.bots.some(b => (!bot || b.key === key) && data.skills.some(s =>
+    assigned(b.rules, data.shared, s.id) && !assigned(bot ? rules : b.rules, bot ? data.shared : rules.include, s.id)
+  ))
   const save = () => {
+    if (removes && !confirmDrop) { setConfirmDrop(true); return }
     if (key && !bot) return
     const change = bot
       ? { scope: 'bot', key, rules: { ...rules, include: rules.include.filter(current), exclude: rules.exclude.filter(current) } }
@@ -44,14 +49,24 @@ export function OrcaEditor({ data, t, busy, submit, selectedKey, setSelectedKey,
   }
 
   return <fieldset className="orca-editor" disabled={busy}>
+    <div className="assignment-grid" onChange={() => setConfirmDrop(false)}>
+    <nav className="assignment-targets" aria-label={t('orca.target')}>
+      <button type="button" aria-pressed={!bot} disabled={dirty} onClick={() => select('')}>
+        <Layers3 size={16}/><span>{t('orca.shared')}</span><b>{data.shared.length}</b>
+      </button>
+      {data.bots.map(b => {
+        const statuses = Object.values(b.states)
+        const issues = statuses.filter(s => s !== 'synced').length
+        return <button key={b.key} type="button" aria-pressed={key === b.key}
+          disabled={dirty} onClick={() => select(b.key)}>
+          <Bot size={16}/><span>{b.name}<small>{b.folder} · {b.engine}</small></span>
+          <b>{statuses.length - issues}{issues > 0 && <small className="orca-warning">⚠ {issues}</small>}</b>
+        </button>
+      })}
+    </nav>
+    <div className="assignment-detail">
+    <h3>{bot ? bot.name : t('orca.shared')}</h3>
     <div className="orca-toolbar">
-      <select aria-label={t('orca.target')} value={key} disabled={dirty} onChange={e => select(e.target.value)}>
-        <option value="">{t('orca.shared')}</option>
-        {data.bots.map(b => <option key={b.key} value={b.key}>
-          {b.name} · {b.folder} · {b.engine} ({Object.values(b.states).filter(s => s === 'synced').length})
-          {Object.values(b.states).some(s => s !== 'synced') ? ' ⚠' : ''}
-        </option>)}
-      </select>
       <input type="search" placeholder={t('orca.search')} aria-label={t('orca.search')} value={query}
         onChange={e => setQuery(e.target.value)} />
       <button type="button" disabled={dirty} onClick={() => submit('orca_overview')}>{t('orca.refresh')}</button>
@@ -102,19 +117,23 @@ export function OrcaEditor({ data, t, busy, submit, selectedKey, setSelectedKey,
     </div>
     <div className="orca-footer">
       <span>{dirty ? t('orca.preview', { count: affected }) : t('orca.note')}</span>
-      {dirty && <button type="button" onClick={() => setDraft(null)}>{t('orca.reset')}</button>}
-      <button type="button" className="orca-save" disabled={!dirty} onClick={save}>{t('orca.save')}</button>
+      {dirty && <button type="button" onClick={() => { setDraft(null); setConfirmDrop(false) }}>{t('orca.reset')}</button>}
+      <button type="button" className={confirmDrop ? 'confirm-drop' : 'orca-save'} disabled={!dirty} onClick={save}>{t(confirmDrop ? 'accounts.confirm' : 'orca.save')}</button>
+    </div>
+    </div>
     </div>
   </fieldset>
 }
 
-export default function OrcaPanel({ t, onImportLocal }: { t: TFunction; onImportLocal: (path: string) => void }) {
+export default function OrcaPanel({ t, onImportLocal, onCount }: { onCount: (count: number) => void; t: TFunction; onImportLocal: (path: string) => void }) {
   const [data, setData] = useState<OrcaOverview | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState(false)
   const [generation, setGeneration] = useState(0)
   const [selectedKey, setSelectedKey] = useState('')
+
+  useEffect(() => { if (data) onCount(data.bots.length) }, [data, onCount])
 
   async function submit(cmd: string, change?: object) {
     setBusy(true)
@@ -140,13 +159,13 @@ export default function OrcaPanel({ t, onImportLocal }: { t: TFunction; onImport
     return () => { active = false }
   }, [])
 
-  return <details className="tools-panel orca-panel">
-    <summary className="tools-panel-head">
+  return <section className="orca-panel assignment-page">
+    <header className="assignment-header">
       <Bot size={19} /><div><h3>{t('orca.title')}</h3><p>{t('orca.hint')}</p></div>
-      <strong>{data && t('orca.total', { count: data.bots.length })}</strong><ChevronDown size={16} />
-    </summary>
+      <strong>{data && t('orca.total', { count: data.bots.length })}</strong>
+    </header>
     {busy || message ? <p role="status" className={error ? 'orca-warning' : ''}>{busy ? t('orca.working') : t(message)}</p> : null}
     {data ? <OrcaEditor key={generation} selectedKey={selectedKey} setSelectedKey={setSelectedKey} onImportLocal={onImportLocal} data={data} busy={busy} submit={submit} t={t} />
       : <button type="button" disabled={busy || !error} onClick={() => submit('orca_overview')}>{t(error ? 'orca.refresh' : 'orca.working')}</button>}
-  </details>
+  </section>
 }
