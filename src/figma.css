@@ -2770,6 +2770,15 @@
 .quick-scroll button.quick-cell:hover:not(:disabled), .quick-dialog button:hover:not(:disabled) {
   border-color: var(--accent-primary); color: var(--accent-primary); background: var(--accent-soft-bg);
 }
+.quick-scroll button.quick-cell[aria-pressed=true][data-warning=false] {
+  color: var(--accent-primary-fg); background: var(--accent-primary); border-color: transparent;
+}
+.quick-scroll button.quick-cell[aria-pressed=true][data-warning=false]:hover:not(:disabled) {
+  background: var(--accent-primary-hover);
+}
+.quick-scroll button.quick-cell[aria-pressed=true][data-warning=false] > svg:not(.quick-spin) {
+  width: 20px; height: 20px; stroke-width: 3;
+}
 .quick-dialog {
   position: fixed; padding: 0; max-height: calc(100vh - 20px); width: min(360px, calc(100vw - 20px));
   border: 1px solid var(--border-subtle); border-radius: 14px; background: var(--bg-panel);
