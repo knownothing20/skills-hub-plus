@@ -473,6 +473,68 @@ impl SkillStore {
         })
     }
 
+    /// The first peer and its baseline become visible together. A concurrent
+    /// assignment must never turn this insert into a retarget or a user switch.
+    pub(crate) fn add_distribution(
+        &self,
+        record: &SkillTargetRecord,
+        binding: Option<(&str, &str)>,
+        content: &std::collections::BTreeMap<String, (String, i64)>,
+    ) -> Result<()> {
+        self.with_conn(|conn| {
+            let tx = rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            let id = &record.skill_id;
+            let free: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM skills WHERE id=?1 AND enabled=1)
+                 AND NOT EXISTS(SELECT 1 FROM skill_targets WHERE target_path=?2
+                 OR (skill_id=?1 AND tool=?3 AND instance=?4 AND scope='global'))",
+                params![id, record.target_path, record.tool, record.instance],
+                |r| r.get(0),
+            )?;
+            anyhow::ensure!(free, "TARGET_CHANGED");
+            let seed: bool = tx.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM skill_targets WHERE skill_id=?1)
+                 AND NOT EXISTS(SELECT 1 FROM skill_baselines WHERE skill_id=?1)",
+                [id],
+                |r| r.get(0),
+            )?;
+            if seed {
+                let mut insert = tx.prepare(
+                    "INSERT INTO skill_baselines(skill_id,rel_path,hash,size) VALUES(?1,?2,?3,?4)",
+                )?;
+                for (rel, (hash, size)) in content {
+                    insert.execute(params![id, rel, hash, size])?;
+                }
+                tx.execute(
+                    "INSERT OR IGNORE INTO skill_baseline_history(skill_id,fingerprint,created_at)
+                     VALUES (?1,?2,?3)",
+                    params![
+                        id,
+                        super::peer_sync::snapshot_fingerprint(content),
+                        record.synced_at
+                    ],
+                )?;
+            } else {
+                let mut stmt =
+                    tx.prepare("SELECT rel_path,hash,size FROM skill_baselines WHERE skill_id=?1")?;
+                let rows = stmt.query_map([id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+                let current = rows
+                    .collect::<rusqlite::Result<std::collections::BTreeMap<String, (String, i64)>>>(
+                    )?;
+                anyhow::ensure!(current == *content, "BASELINE_CHANGED");
+            }
+            upsert_skill_target_on_conn(&tx, record)?;
+            if let Some((k, v)) = binding {
+                tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2)", [k, v])?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
     pub fn upsert_skill_target(&self, record: &SkillTargetRecord) -> Result<()> {
         self.with_conn(|conn| {
             upsert_skill_target_on_conn(conn, record)?;
@@ -536,6 +598,18 @@ impl SkillStore {
             transaction
                 .commit()
                 .context("commit restored targets and enabled Skill")
+        })
+    }
+
+    /// Membership only. Content timestamps must not trigger a fresh audit loop.
+    pub(crate) fn membership(&self) -> Result<Vec<(String, String, String)>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id,central_path,'' FROM skills UNION ALL
+                 SELECT id,target_path,status FROM skill_targets ORDER BY 1,2,3",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
 

@@ -1,4 +1,8 @@
 //! Change a single discovered account. Never fall back to the tool's default directory.
+#[path = "distribution.rs"]
+mod distribution;
+pub use distribution::distribute;
+
 use super::common::{format_anyhow_error, now_ms, runtime_tool_by_key};
 use super::sync_commands::{move_owned_enable_target_to_trash, stage_enable_copy};
 use crate::core::{
@@ -227,15 +231,7 @@ fn apply(
     );
     if change.assign {
         ensure!(!present, "ACCOUNT_CONFLICT");
-        let mut staged = stage_enable_copy(&source, root)?;
-        let commit = || -> Result<()> {
-            carry_over_skillignore(&source, &staged.path);
-            ensure!(
-                checked_snapshot(&staged.path)? == content && checked_snapshot(&source)? == content,
-                "ACCOUNT_CONFLICT"
-            );
-            publish_staged_skill_no_replace(root, &staged.path, &path)?;
-            staged.path.clone_from(&path);
+        publish_copy(&source, root, &path, &content, || {
             let record = SkillTargetRecord {
                 id: existing
                     .map(|r| r.id)
@@ -256,11 +252,7 @@ fn apply(
                 &change.user_id,
                 &[record],
             )
-        };
-        if let Err(err) = commit() {
-            move_owned_enable_target_to_trash(&staged, staged.path != path)?;
-            return Err(err);
-        }
+        })?;
     } else {
         ensure!(existing.is_some() && present, "ACCOUNT_CHANGED");
         if skill.source_type == "local" {
@@ -282,6 +274,33 @@ fn apply(
             restore_skill_from_trash_no_displace(root, &path, &receipt)?;
             return Err(err);
         }
+    }
+    Ok(())
+}
+
+/// Publish without replacement, then commit the binding. On failure only
+/// the directory whose identity was captured by the staging code may roll back.
+fn publish_copy(
+    source: &Path,
+    root: &Path,
+    path: &Path,
+    content: &std::collections::BTreeMap<String, (String, i64)>,
+    commit: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let mut staged = stage_enable_copy(source, root)?;
+    let publish = || -> Result<()> {
+        carry_over_skillignore(source, &staged.path);
+        ensure!(
+            checked_snapshot(&staged.path)? == *content && checked_snapshot(source)? == *content,
+            "ACCOUNT_CONFLICT"
+        );
+        publish_staged_skill_no_replace(root, &staged.path, path)?;
+        staged.path = path.to_path_buf();
+        commit()
+    };
+    if let Err(err) = publish() {
+        move_owned_enable_target_to_trash(&staged, staged.path != path)?;
+        return Err(err);
     }
     Ok(())
 }

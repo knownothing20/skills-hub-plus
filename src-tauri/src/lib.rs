@@ -314,21 +314,10 @@ pub fn run() {
             let handle_clone = app.handle().clone();
             let store_clone = store.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                match core::installer::adopt_existing_central_skills(&handle_clone, &store_clone) {
-                    Ok(adopted) => {
-                        log::info!(
-                            "safe central adoption: adopted={}, existing={}, invalid={}, symlink={}, missing_skill_md={}, other={}",
-                            adopted.adopted,
-                            adopted.already_registered,
-                            adopted.skipped_invalid_name,
-                            adopted.skipped_symlink,
-                            adopted.skipped_missing_skill_md,
-                            adopted.skipped_other
-                        );
-                    }
-                    Err(err) => {
-                        log::warn!("background central adoption warning: {err:#}");
-                    }
+                // live_sync runs the same stability check at startup and on later changes.
+                if let Err(err) = core::central_repo::resolve_central_repo_path(&handle_clone,&store_clone)
+                    .and_then(|root|core::central_repo::ensure_central_repo(&root)) {
+                    log::warn!("Central root unavailable: {err:#}");
                 }
                 core::installer::backfill_skill_descriptions(&store_clone);
 

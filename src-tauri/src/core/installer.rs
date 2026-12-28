@@ -134,12 +134,24 @@ fn source_entry_is_ignored(entry: &walkdir::DirEntry) -> bool {
     entry.file_name() == ".git"
 }
 
+fn redirected(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 /// Reject links and non-file/non-directory nodes before any source tree can be
 /// copied into the central root. A real, parseable regular SKILL.md is required.
-fn validate_real_skill_tree(source: &Path) -> Result<(String, Option<String>)> {
+pub(crate) fn validate_real_skill_tree(source: &Path) -> Result<(String, Option<String>)> {
     let root_meta = std::fs::symlink_metadata(source)
         .with_context(|| format!("stat Skill source {:?}", source))?;
-    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+    if redirected(&root_meta) || !root_meta.is_dir() {
         anyhow::bail!("SKILL_INVALID|unsafe_source|Skill source must be a real directory");
     }
 
@@ -151,7 +163,7 @@ fn validate_real_skill_tree(source: &Path) -> Result<(String, Option<String>)> {
         let metadata = std::fs::symlink_metadata(entry.path())
             .with_context(|| format!("stat Skill source entry {:?}", entry.path()))?;
         let file_type = metadata.file_type();
-        if file_type.is_symlink() {
+        if redirected(&metadata) {
             anyhow::bail!("SKILL_INVALID|unsafe_source|Skill tree contains a symbolic link");
         }
         if !file_type.is_dir() && !file_type.is_file() {
@@ -274,15 +286,38 @@ pub fn adopt_existing_central_skills<R: tauri::Runtime>(
     let _mutation_guard = lock_central_mutation()?;
     let central = resolve_central_repo_path(app, store)?;
     ensure_central_repo(&central)?;
-    let central_meta = std::fs::symlink_metadata(&central)
+    let (pending, mut result) = discover_central(store, &central)?;
+    for name in pending {
+        register_existing_central_skill(store, &central.join(&name), &name)?;
+        result.adopted += 1;
+    }
+    Ok(result)
+}
+
+pub(crate) fn check_central(central: &Path) -> Result<()> {
+    anyhow::ensure!(
+        central.is_absolute() && central.parent().is_some(),
+        "UNSAFE_PATH|Invalid central root"
+    );
+    let central_meta = std::fs::symlink_metadata(central)
         .with_context(|| format!("stat central Skill root {:?}", central))?;
-    if central_meta.file_type().is_symlink() || !central_meta.is_dir() {
+    if redirected(&central_meta) || !central_meta.is_dir() {
         anyhow::bail!("UNSAFE_PATH|Central Skill root must be a real directory");
     }
 
+    Ok(())
+}
+
+/// Return only valid, unregistered first-level names. No DB or filesystem writes.
+pub fn discover_central(
+    store: &SkillStore,
+    central: &Path,
+) -> Result<(Vec<String>, AdoptExistingResult)> {
+    check_central(central)?;
+    let mut pending = Vec::new();
     let existing = store.list_skills()?;
     let mut result = AdoptExistingResult::default();
-    for entry in std::fs::read_dir(&central).with_context(|| format!("scan {:?}", central))? {
+    for entry in std::fs::read_dir(central).with_context(|| format!("scan {:?}", central))? {
         let entry = match entry {
             Ok(entry) => entry,
             Err(_) => {
@@ -313,13 +348,20 @@ pub fn adopt_existing_central_skills<R: tauri::Runtime>(
             result.skipped_invalid_name += 1;
             continue;
         }
-        let path = direct_skill_child(&central, &name)?;
         // 性能关键优化：已知注册技能直接毫秒级跳过，绝不在启动时对几千个文件做递归 I/O 检查！
-        if existing.iter().any(|skill| skill.name == name) {
+        if existing
+            .iter()
+            .any(|skill| skill.name.eq_ignore_ascii_case(&name))
+        {
             result.already_registered += 1;
             continue;
         }
 
+        let path = entry.path();
+        if path.symlink_metadata().map_or(true, |m| redirected(&m)) {
+            result.skipped_symlink += 1;
+            continue;
+        }
         let skill_md = path.join("SKILL.md");
         let skill_md_meta = match std::fs::symlink_metadata(&skill_md) {
             Ok(meta) => meta,
@@ -328,7 +370,7 @@ pub fn adopt_existing_central_skills<R: tauri::Runtime>(
                 continue;
             }
         };
-        if skill_md_meta.file_type().is_symlink() {
+        if redirected(&skill_md_meta) {
             result.skipped_symlink += 1;
             continue;
         }
@@ -351,10 +393,51 @@ pub fn adopt_existing_central_skills<R: tauri::Runtime>(
             result.skipped_other += 1;
             continue;
         }
-        register_existing_central_skill(store, &path, &name)?;
-        result.adopted += 1;
+        pending.push(name);
     }
-    Ok(result)
+    pending.sort();
+    Ok((pending, result))
+}
+
+/// Register exactly one existing directory. Never import a sibling as a side effect.
+pub fn register_central(
+    store: &SkillStore,
+    central: &Path,
+    name: &str,
+    dry_run: bool,
+) -> Result<&'static str> {
+    let _guard = lock_central_mutation()?;
+    check_central(central)?;
+    let path = direct_skill_child(central, name)?;
+    validate_real_skill_tree(&path)?;
+    let exact = || -> Result<bool> {
+        for row in store.list_skills()? {
+            if row.name.eq_ignore_ascii_case(name) || Path::new(&row.central_path) == path {
+                anyhow::ensure!(
+                    row.name == name && Path::new(&row.central_path) == path,
+                    "REGISTRATION_CONFLICT"
+                );
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    if exact()? {
+        return Ok("already_registered");
+    }
+    anyhow::ensure!(
+        std::fs::read_dir(central)?.any(|e| e.is_ok_and(|v| v.file_name() == name)),
+        "Exact directory name required"
+    );
+    if dry_run {
+        return Ok("would_register");
+    }
+    match register_existing_central_skill(store, &path, name) {
+        Ok(_) => Ok("registered"),
+        // Another process may have won the unique central_path insert.
+        Err(_) if exact()? => Ok("already_registered"),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn install_local_skill<R: tauri::Runtime>(

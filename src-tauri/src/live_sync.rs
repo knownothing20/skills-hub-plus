@@ -1,7 +1,7 @@
 //! Bounded event queue, debounced peer reconciliation and metadata-only audit.
 //! The filesystem is authoritative. Notifications are hints, never copy orders.
 use crate::core::{
-    content_hash, index_file, library_health, onboarding,
+    content_hash, index_file, installer, library_health, onboarding,
     peer_sync::{self, ReconcileOutcome},
     skill_store::{SkillRecord, SkillStore},
     stale_copies,
@@ -331,6 +331,48 @@ impl State {
     }
 }
 
+/// A directory copy can deliver SKILL.md before its scripts. Require two
+/// matching observations separated by CONFIRM, even on a cold start.
+#[derive(Default)]
+struct CentralScan {
+    pending: BTreeMap<PathBuf, (u64, Instant)>,
+}
+
+impl CentralScan {
+    fn observe(
+        &mut self,
+        store: &SkillStore,
+        root: &Path,
+        now: Instant,
+    ) -> anyhow::Result<Vec<String>> {
+        let (names, _) = installer::discover_central(store, root)?;
+        let mut waiting = BTreeMap::new();
+        let mut added = Vec::new();
+        for name in names {
+            let path = root.join(&name);
+            let (digest, complete) = stamp(&path);
+            if !complete {
+                continue;
+            }
+            let since = self
+                .pending
+                .get(&path)
+                .filter(|(prev, _)| *prev == digest)
+                .map_or(now, |(_, time)| *time);
+            if now.duration_since(since) < CONFIRM {
+                waiting.insert(path, (digest, since));
+                continue;
+            }
+            match installer::register_central(store, root, &name, false) {
+                Ok(_) => added.push(name),
+                Err(e) => log::warn!("[live] central registration {name}: {e:#}"),
+            }
+        }
+        self.pending = waiting;
+        Ok(added)
+    }
+}
+
 pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore) {
     let (tx, rx) = mpsc::sync_channel::<Event>(512);
     let overflow = Arc::new(AtomicBool::new(false));
@@ -360,8 +402,10 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
     let mut dirty = BTreeSet::new();
     let mut events = BTreeSet::new();
     let mut next_audit = Instant::now();
-    let mut next_bot_check = Instant::now();
-    let mut bot_targets = Vec::new();
+    let mut next_registry_check = Instant::now();
+    let mut membership = Vec::new();
+    let mut central_scan = CentralScan::default();
+    let mut confirm_at = None;
     let mut retry_at = None;
     let mut flush_at = None;
     let checkpoint = store.db_path().with_file_name("live-v1.cache");
@@ -371,7 +415,8 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
         let deadline = retry_at
             .into_iter()
             .chain(flush_at)
-            .fold(next_audit.min(next_bot_check), Instant::min);
+            .chain(confirm_at)
+            .fold(next_audit.min(next_registry_check), Instant::min);
         if let Ok(event) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             if events.len() < 1024 {
                 events.extend(event.paths);
@@ -387,19 +432,16 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
         let lost = overflow.swap(false, Ordering::Relaxed);
         // Re-index newly assigned peers without waiting for the five-minute audit.
         // This also picks up assignments made by the standalone CLI.
-        let mut bots_changed = false;
-        if now >= next_bot_check {
-            next_bot_check = now + Duration::from_secs(5);
-            if let Ok(rows) = store.list_skill_targets_by_tool(crate::core::bot_sync::TOOL) {
-                let keys: Vec<_> = rows.into_iter().map(|t| (t.id, t.status)).collect();
-                if keys != bot_targets {
-                    bots_changed = true;
-                    bot_targets = keys;
-                }
+        let mut changed = false;
+        if now >= next_registry_check {
+            next_registry_check = now + Duration::from_secs(5);
+            if let Ok(keys) = store.membership() {
+                changed = keys != membership;
+                membership = keys;
             }
         }
-        let audit = now >= next_audit || lost || bots_changed;
-        let mut discovery = audit;
+        let mut audit = now >= next_audit || lost || changed;
+        let mut discovery = audit || confirm_at.is_some_and(|at| now >= at);
         let flush = flush_at.is_some_and(|t| now >= t);
         if lost || flush {
             cache.invalidate(&events, lost);
@@ -417,6 +459,29 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
         if !audit && !discovery && dirty.is_empty() {
             continue;
         }
+        let central = crate::core::central_repo::resolve_central_repo_path(&app, &store).ok();
+        if discovery {
+            confirm_at = None;
+            if let Some(root) = central.as_deref() {
+                match central_scan.observe(&store, root, now) {
+                    Ok(added) => {
+                        if !added.is_empty() {
+                            log::info!("[live] registered {} new central skills", added.len());
+                            audit = true;
+                            changed = true;
+                        }
+                        if !central_scan.pending.is_empty() {
+                            confirm_at = Some(Instant::now() + CONFIRM);
+                        }
+                    }
+                    Err(err) => log::warn!("[live] central scan failed: {err:#}"),
+                }
+            }
+        }
+        if changed {
+            let _ = app.emit("skills-updated", ());
+            let _ = app.emit("overview-invalidated", ());
+        }
         let skills = match store.list_skills() {
             Ok(v) => v,
             Err(e) => {
@@ -431,6 +496,10 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
             }
             if let Ok(next) = Index::load(&store, &skills, &sources) {
                 index = next;
+                if let Some(root) = central.filter(|p| installer::check_central(p).is_ok()) {
+                    index.discovery.insert(key(&root));
+                    index.roots.insert(root);
+                }
             }
             if let Some(ref mut w) = watcher {
                 for path in watching.difference(&index.roots) {
@@ -520,6 +589,33 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn central_copy_must_settle_and_never_assigns_targets() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = SkillStore::new(tmp.path().join("test.db"));
+        store.ensure_schema()?;
+        let root = tmp.path().join("skills");
+        let path = root.join("new-skill");
+        std::fs::create_dir_all(&path)?;
+        let mut scan = CentralScan::default();
+        let start = Instant::now();
+        std::fs::write(path.join("SKILL.md"), "---\nname: partial")?;
+        assert!(scan.observe(&store, &root, start)?.is_empty());
+        std::fs::write(path.join("SKILL.md"), "---\nname: new-skill\n---\n")?;
+        assert!(scan.observe(&store, &root, start + CONFIRM)?.is_empty());
+        std::fs::write(path.join("script.py"), "test")?;
+        assert!(scan.observe(&store, &root, start + CONFIRM * 2)?.is_empty());
+        assert_eq!(
+            scan.observe(&store, &root, start + CONFIRM * 3)?,
+            ["new-skill"]
+        );
+        assert!(scan.observe(&store, &root, start + CONFIRM * 4)?.is_empty());
+        let rows = store.list_skills()?;
+        assert_eq!(rows.len(), 1);
+        assert!(store.list_skill_targets(&rows[0].id)?.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn no_change_is_idle_and_events_only_invalidate_one_skill() {
         let tmp = tempfile::tempdir().unwrap();

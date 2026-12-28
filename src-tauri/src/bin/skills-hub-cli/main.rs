@@ -33,6 +33,9 @@ fn usage() -> &'static str {
     "skills-hub-cli —— Skills Hub 命令行同步
 
 用法：
+  skills-hub-cli discover                只读列出母库待登记目录
+  skills-hub-cli register <精确目录名> [--dry-run]
+  skills-hub-cli distribute <精确目录名> --tool <ID> [--instance <标签> --user-id <账号ID>] [--dry-run]
   skills-hub-cli status                  全库差异一览（A 为最新，母库也参与比较）
   skills-hub-cli bot-configure           从标准输入读取带 revision 的单次 Bot 配置 JSON
   skills-hub-cli bot-sync                按当前分配核对和补齐 Bot 副本
@@ -72,8 +75,18 @@ fn run(args: &[String]) -> anyhow::Result<ExitCode> {
     let mut iter = args.iter().peekable();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "--db" => db_override = iter.next().map(PathBuf::from),
-            "--central" => central_override = iter.next().map(PathBuf::from),
+            "--db" => {
+                db_override = Some(PathBuf::from(
+                    iter.next()
+                        .ok_or_else(|| anyhow::anyhow!("Missing --db path"))?,
+                ))
+            }
+            "--central" => {
+                central_override = Some(PathBuf::from(
+                    iter.next()
+                        .ok_or_else(|| anyhow::anyhow!("Missing --central path"))?,
+                ))
+            }
             "--dry-run" => dry_run = true,
             "--json" => as_json = true,
             _ => rest.push(arg.clone()),
@@ -103,6 +116,41 @@ fn run(args: &[String]) -> anyhow::Result<ExitCode> {
         let store = app_lib::core::skill_store::SkillStore::new(paths::resolve_db(db_override)?);
         let view = app_lib::core::bot_sync::overview(&store, None, false)?;
         println!("{}", serde_json::to_string(&view)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if matches!(command.as_str(), "discover" | "register" | "distribute") {
+        use app_lib::core::{installer, skill_store::SkillStore};
+        // Avoid open_store / ensure_schema: previews must not run migrations.
+        let store = SkillStore::new(paths::resolve_db(db_override)?);
+        anyhow::ensure!(
+            central_override.is_none(),
+            "Use the configured central root for registration and distribution"
+        );
+        let root = paths::registration_root(&store)?;
+        let result = match (command.as_str(), &rest[1..]) {
+            ("discover", []) => {
+                let (pending, scan) = installer::discover_central(&store, &root)?;
+                serde_json::json!({"root":root,"pending":pending,"scan":scan})
+            }
+            ("register", [name]) => {
+                let status = installer::register_central(&store, &root, name, dry_run)?;
+                serde_json::json!({"name":name,"path":root.join(name),"status":status,"dry_run":dry_run})
+            }
+            ("distribute", [name, flag, tool, opts @ ..]) if flag == "--tool" => {
+                let account = match opts {
+                    [] => None,
+                    [i, label, u, user] if i == "--instance" && u == "--user-id" => {
+                        Some((label.as_str(), user.as_str()))
+                    }
+                    _ => anyhow::bail!("Expected --instance LABEL --user-id ID"),
+                };
+                app_lib::commands::account_commands::distribute(
+                    &store, &root, name, tool, account, dry_run,
+                )?
+            }
+            _ => anyhow::bail!("Invalid arguments. See --help"),
+        };
+        println!("{result}");
         return Ok(ExitCode::SUCCESS);
     }
     let mut ctx = Ctx::new(

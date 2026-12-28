@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 母库自动登记与指定分发（2.6.0）
+
+- 程序启动后持续监听母库，定时补扫。新目录中的 SKILL.md 有效且连续两次检查稳定后自动登记，界面刷新。登记不会给任何软件、账号或 Bot 新增分配。
+- `skills-hub-cli discover` 只读列出待登记目录。`register <目录名>` 仅登记精确匹配的一级目录。`distribute <目录名> --tool <软件 ID>` 为一个已登记的 Skill 新增一个副本，多账号需额外指定 `--instance <标签> --user-id <账号 ID>`。两项写命令均可先加 `--dry-run` 预览。
+- 复用桌面端的副本暂存、文件校验与回滚逻辑。遇到未托管同名目录、账号变更或未排除的私人文件时停止。重复执行不会覆盖已存在的内容。
+
+
 ### Orca 多 Bot 管理（2.1.0）
 
 - 在「工具管理 → Orca 多 Bot 管理」中维护共享清单。为每个 Bot 选择是否跟随清单，按 Skill 单独分配或排除。新 Bot 默认不接收分配。

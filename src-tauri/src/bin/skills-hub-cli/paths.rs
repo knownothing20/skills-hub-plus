@@ -80,6 +80,28 @@ pub fn resolve_central(store: &SkillStore, override_path: Option<PathBuf>) -> Re
     Ok(first.parent().unwrap_or(Path::new(".")).to_path_buf())
 }
 
+/// A stale setting or two different libraries must not silently select
+/// the first working directory. An empty default database uses the GUI root.
+pub fn registration_root(store: &SkillStore) -> Result<PathBuf> {
+    let configured = store.get_setting("central_repo_path")?.unwrap_or_default();
+    if !configured.trim().is_empty() {
+        return Ok(PathBuf::from(configured.trim()));
+    }
+    let rows = store.list_skills()?;
+    let mut parents = rows
+        .iter()
+        .filter_map(|row| Path::new(&row.central_path).parent());
+    if let Some(root) = parents.next() {
+        anyhow::ensure!(parents.all(|p| p == root), "Ambiguous central directory");
+        return Ok(root.to_path_buf());
+    }
+    anyhow::ensure!(
+        resolve_db(None).is_ok_and(|db| db == store.db_path()),
+        "Missing central_repo_path for empty external database"
+    );
+    app_lib::core::central_repo::fixed_central_repo_path()
+}
+
 /// 打开数据库并确保 schema 存在（老库升级后也能直接跑）。
 pub fn open_store(db: &Path) -> Result<SkillStore> {
     let store = SkillStore::new(db.to_path_buf());

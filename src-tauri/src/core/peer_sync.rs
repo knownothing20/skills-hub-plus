@@ -19,7 +19,7 @@ use crate::core::sync_engine::sync_dir_copy_with_overwrite;
 type Snapshot = BTreeMap<String, (String, i64)>;
 
 /// 单文件上限：超过的不参与同步，避免把模型权重、视频之类的东西带进全库。
-const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 /// 单技能文件数上限：超过就不自动同步，防止脚本生成的临时产物扩散。
 pub const MAX_FILES_PER_SKILL: usize = 500;
 
@@ -145,7 +145,7 @@ pub(crate) fn checked_snapshot(root: &Path) -> Result<Snapshot> {
 }
 
 /// 整个目录的指纹：把每个文件的相对路径和 hash 串起来再哈希一次
-fn snapshot_fingerprint(snap: &Snapshot) -> String {
+pub(crate) fn snapshot_fingerprint(snap: &Snapshot) -> String {
     let mut hasher = Sha256::new();
     for (rel, (hash, _size)) in snap {
         hasher.update(rel.as_bytes());
