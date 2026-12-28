@@ -249,6 +249,11 @@ pub fn scan_peers(store: &SkillStore, skill: &SkillRecord) -> Result<Vec<PeerSta
 
     for target in &targets {
         let path = PathBuf::from(&target.target_path);
+        if target.tool == super::bot_sync::TOOL
+            && super::bot_sync::verify_target(store, target).is_err()
+        {
+            continue;
+        }
         let snap = snapshot(&path);
         let state = if snap.is_empty() {
             PeerState::Missing
@@ -335,8 +340,8 @@ fn reconcile_with_copy(
     for target in &targets {
         let path = PathBuf::from(&target.target_path);
         // Do not read or propagate through a profile that has switched accounts.
-        let account =
-            target.scope == "global" && super::managed_folders::is_account_tool(&target.tool);
+        let account = target.tool == super::bot_sync::TOOL
+            || (target.scope == "global" && super::managed_folders::is_account_tool(&target.tool));
         let pause_key = format!("account_paused_v1:{}", target.id);
         let paused = if account {
             store.get_setting(&pause_key)?.filter(|s| !s.is_empty())
@@ -553,6 +558,16 @@ fn reconcile_with_copy(
             source: src_path.clone(),
             verified: BTreeMap::new(),
         });
+    let recheck_bot = |path: &Path| -> Result<()> {
+        if let Some(t) = targets
+            .iter()
+            .find(|t| t.tool == super::bot_sync::TOOL && Path::new(&t.target_path) == path)
+        {
+            super::bot_sync::verify_target(store, t)?;
+        }
+        Ok(())
+    };
+    recheck_bot(src_path)?;
     // Freeze one verified generation before touching any live directory.
     // A save during copying must not produce a mix of two source revisions.
     let mut updated = Vec::new();
@@ -574,6 +589,8 @@ fn reconcile_with_copy(
                 checked_snapshot(path)? == *snap && checked_snapshot(src_path)? == *src_snap,
                 "peer changed during sync: {label}"
             );
+            recheck_bot(src_path)?;
+            recheck_bot(path)?;
             copy(dir.path(), path)?;
             anyhow::ensure!(
                 checked_snapshot(path)? == *src_snap,
@@ -646,6 +663,9 @@ pub fn push_ignore_rules_to_targets(store: &SkillStore, skill: &SkillRecord) {
     dirs.extend(copy_dirs.iter().map(|p| p.as_path()));
 
     let mut union: Vec<String> = Vec::new();
+    if targets.iter().any(|t| t.tool == super::bot_sync::TOOL) {
+        union.extend(super::bot_sync::PRIVATE.lines().map(str::to_owned));
+    }
     for dir in &dirs {
         let Ok(content) = std::fs::read_to_string(dir.join(".skillignore")) else {
             continue;
@@ -894,6 +914,13 @@ pub(crate) fn snapshot_with_time(root: &Path) -> (String, u64) {
 /// 改完、收回母库」这个最常见的场景失效——副本之间对齐了，母库却还是旧的。
 /// 这正是 CLAUDE/Codex 里改完 skill 后母库不动的原因。
 pub fn adopt_from(store: &SkillStore, skill: &SkillRecord, source_path: &Path) -> Result<usize> {
+    let _guard = lock_peer_sync()?;
+    let targets = store.list_skill_targets(&skill.id)?;
+    for t in &targets {
+        if t.tool == super::bot_sync::TOOL {
+            super::bot_sync::verify_target(store, t)?;
+        }
+    }
     let snap = snapshot(source_path);
     if snap.is_empty() {
         anyhow::bail!("EMPTY_SOURCE|{}", source_path.display());
@@ -920,7 +947,7 @@ pub fn adopt_from(store: &SkillStore, skill: &SkillRecord, source_path: &Path) -
         }
     }
 
-    for target in store.list_skill_targets(&skill.id)? {
+    for target in targets {
         let path = PathBuf::from(&target.target_path);
         if path == source_path {
             continue;

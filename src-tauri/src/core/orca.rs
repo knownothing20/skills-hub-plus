@@ -78,6 +78,7 @@ fn inspect_bot(dir: PathBuf, folder: String, policy: &Policy) -> Result<(String,
     Ok((
         identity.id,
         Bot {
+            native: false,
             provider: "Orca".into(),
             manual: false,
             source: SourceKind::Native(check_bot),
@@ -155,4 +156,21 @@ fn check_bot(bot: &Bot) -> Result<()> {
         plain(&bot.root, true)?;
     }
     Ok(())
+}
+
+pub(super) fn verify_root(root: &Path, key: &str) -> Result<()> {
+    let dir = root.parent().context("Bot folder missing")?;
+    let folder = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Invalid folder")?;
+    let home = dir.ancestors().nth(3).context("Invalid home")?;
+    #[cfg(not(test))]
+    ensure!(Some(home) == dirs::home_dir().as_deref(), "Unexpected home");
+    ensure!(
+        root == home.join(".orca/bots").join(folder).join("skills")
+            && bot_key(&identify(dir)?, folder) == key,
+        "Bot identity changed"
+    );
+    plain(root, true)
 }

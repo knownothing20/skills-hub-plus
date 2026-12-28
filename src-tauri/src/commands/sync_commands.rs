@@ -712,6 +712,16 @@ pub fn validated_managed_target(
     expected_name: &str,
 ) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
     validate_skill_name(expected_name)?;
+    if target.tool == crate::core::bot_sync::TOOL {
+        crate::core::bot_sync::verify_target(store, target)?;
+        let skill = store
+            .get_skill_by_id(&target.skill_id)?
+            .context("Missing Skill")?;
+        anyhow::ensure!(skill.name == expected_name, "Bot name changed");
+        let path = std::path::PathBuf::from(&target.target_path);
+        crate::core::bot_sync::removable(store, &skill, &path)?;
+        return Ok((path.parent().context("Missing Bot")?.to_owned(), path));
+    }
     if crate::core::managed_folders::is_folder_account(&target.tool) {
         anyhow::ensure!(
             target.scope == "global" && target.instance.is_empty(),
@@ -963,7 +973,9 @@ pub fn preflight_enable_targets<R: tauri::Runtime>(
         anyhow::bail!("UNSAFE_PATH|Skill source must be a real directory");
     }
 
-    let original_targets = store.list_skill_targets(&skill.id)?;
+    // Bot restoration is bound to the current identity and handled by its own policy.
+    let mut original_targets = store.list_skill_targets(&skill.id)?;
+    original_targets.retain(|t| t.tool != crate::core::bot_sync::TOOL);
     let mut plans_by_path =
         std::collections::BTreeMap::<std::path::PathBuf, EnableTargetPlan>::new();
 

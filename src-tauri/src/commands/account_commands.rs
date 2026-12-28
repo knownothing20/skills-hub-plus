@@ -96,6 +96,9 @@ fn binding(id: &str) -> String {
 }
 
 pub(crate) fn verify_bound_target(store: &SkillStore, target: &SkillTargetRecord) -> Result<()> {
+    if target.tool == crate::core::bot_sync::TOOL {
+        return crate::core::bot_sync::verify_target(store, target);
+    }
     if target.scope != "global" || !managed_folders::is_account_tool(&target.tool) {
         return Ok(());
     }

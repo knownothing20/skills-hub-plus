@@ -17,6 +17,14 @@ function render(key: string, overview = data) {
 }
 
 describe('Cross-application Bot assignments', () => {
+  it('shows provider defaults only in the shared list and native mode per bot', () => {
+    const overview = { ...data, defaults: ['Orca'], bots: [{ ...data.bots[0], native: true }] }
+    expect(render('', overview)).toContain('bots.autoFollow')
+    const selected = render('one', overview)
+    expect(selected).toContain('bots.native')
+    expect(selected).not.toContain('bots.autoFollow')
+    expect(render('one', { ...data, bots: [{ ...data.bots[0], native: false }] })).toContain('bots.legacy')
+  })
   it('shows other providers and uses the library for a manually registered bot', () => {
     const other = { ...data.bots[0], key:'two', provider:'Other App', manual:true, engine:'', states:{} }
     const view = render('two', { ...data, bots:[...data.bots, other] })

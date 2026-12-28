@@ -211,33 +211,43 @@ fn undo_preservation(moved: &[(PathBuf, PathBuf)], staging: Option<&Path>) -> Re
 
 /// 把目标目录里的「本地私有内容」挪到同级暂存目录，等整目录替换完成后再搬回。
 ///
-/// 只处理顶层条目：忽略规则里 `local` 这样的名字同时命中 `local/**`，
-/// 所以顶层命中即可整棵子树一起保护。
+/// Collect first and skip children of private folders. Nested secrets such as
+/// scripts/.env must survive replacement alongside top-level private data.
 fn preserve_private_entries(target: &Path, rules: &[String]) -> Result<PreservedEntries> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("UNSAFE_PATH|Sync target has no parent"))?;
-    let entries = match std::fs::read_dir(target) {
-        Ok(entries) => entries,
-        Err(_) => return Ok((None, Vec::new())),
-    };
-
+    if !target.is_dir() || std::fs::symlink_metadata(target)?.file_type().is_symlink() {
+        return Ok((None, Vec::new()));
+    }
+    let parent = target.parent().context("Missing sync parent")?;
+    let mut entries = walkdir::WalkDir::new(target)
+        .min_depth(1)
+        .follow_links(false)
+        .into_iter();
+    let mut private = Vec::new();
+    while let Some(item) = entries.next() {
+        let item = item?;
+        let rel = item
+            .path()
+            .strip_prefix(target)?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if super::content_hash::is_rel_ignored(&rel, &item.file_name().to_string_lossy(), rules) {
+            if item.file_type().is_dir() {
+                entries.skip_current_dir();
+            }
+            private.push(item.into_path());
+        }
+    }
+    if private.is_empty() {
+        return Ok((None, Vec::new()));
+    }
     let staging = parent.join(format!(
         ".skills-hub-preserve-{}",
         uuid::Uuid::new_v4().simple()
     ));
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        let rel = name.replace('\\', "/");
-        if !super::content_hash::is_rel_ignored(&rel, &name, rules) {
-            continue;
-        }
-        let from = entry.path();
-        let to = staging.join(&name);
-        if let Some(dir) = to.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
+    std::fs::create_dir(&staging)?;
+    let mut moved = Vec::new();
+    for (index, from) in private.into_iter().enumerate() {
+        let to = staging.join(index.to_string());
         if let Err(err) = std::fs::rename(&from, &to) {
             undo_preservation(&moved, Some(&staging))?;
             return Err(err).with_context(|| {

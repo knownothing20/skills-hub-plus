@@ -81,7 +81,7 @@ export function cellFor(skill: ManagedSkill, member: Member, data: BotOverview |
   const { bot } = member
   const id = skill.id
   const source = data?.skills.find(s => s.id === id)
-  const ready = bot.manual ? source?.folder_ready : source?.ready
+  const ready = bot.native || bot.manual ? source?.folder_ready : source?.ready
   const inherited = bot.rules.follow && Boolean(data?.shared.includes(id))
   const on = assigned(bot.rules, data?.shared ?? [], id)
   const state = bot.states[id]
@@ -92,7 +92,7 @@ export function cellFor(skill: ManagedSkill, member: Member, data: BotOverview |
   rules.include = rules.include.filter(known)
   rules.exclude = rules.exclude.filter(known)
   return {
-    on, editable: Boolean(skill.enabled && source && (ready || on) && state !== 'conflict' && state !== 'error'),
+    on, editable: Boolean(skill.enabled && source && (ready || on) && ((bot.native && on) || (state !== 'conflict' && state !== 'error'))),
     label: !skill.enabled ? 'accounts.disabled' : 'bots.' + (state ?? (!ready ? 'unavailable' : on ? 'pending' : 'off')),
     command: 'bot_configure',
     change: { scope: 'bot', key: bot.key, revision: data?.revision, rules },

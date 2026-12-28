@@ -388,6 +388,7 @@ export type LibraryOverviewDto = {
 export type BotRules = { follow: boolean; include: string[]; exclude: string[] }
 export type BotState = 'synced' | 'pending' | 'unavailable' | 'conflict' | 'error'
 export type ManagedBot = {
+  native?: boolean
   provider: string
   manual: boolean
   key: string
@@ -399,6 +400,7 @@ export type ManagedBot = {
   states: Record<string, BotState>
 }
 export type BotOverview = {
+  defaults?: string[]
   revision: number
   shared: string[]
   skills: { id: string; name: string; version: string | null; codex: boolean; ready: boolean; folder_ready: boolean }[]

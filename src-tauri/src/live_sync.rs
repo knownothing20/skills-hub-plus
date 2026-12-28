@@ -51,6 +51,18 @@ impl Index {
             index.discovery.insert(key(root));
         }
         let targets = library_health::grouped_targets(store)?;
+        // Whole-directory replacement invalidates a watcher attached to the old child.
+        for t in targets
+            .values()
+            .flatten()
+            .filter(|t| t.tool == crate::core::bot_sync::TOOL)
+        {
+            if crate::core::bot_sync::verify_target(store, t).is_ok() {
+                if let Some(root) = Path::new(&t.target_path).parent() {
+                    index.roots.insert(root.to_owned());
+                }
+            }
+        }
         for skill in skills {
             let paths = targets
                 .get(&skill.id)
@@ -67,7 +79,7 @@ impl Index {
                         if parent.parent().is_some() && parent.is_dir() {
                             index.roots.insert(parent.to_owned());
                         }
-                    } else if path.is_dir() {
+                    } else if path.is_dir() && !index.roots.contains(parent) {
                         index.roots.insert(path.clone());
                     }
                 }
@@ -348,6 +360,8 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
     let mut dirty = BTreeSet::new();
     let mut events = BTreeSet::new();
     let mut next_audit = Instant::now();
+    let mut next_bot_check = Instant::now();
+    let mut bot_targets = Vec::new();
     let mut retry_at = None;
     let mut flush_at = None;
     let checkpoint = store.db_path().with_file_name("live-v1.cache");
@@ -357,7 +371,7 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
         let deadline = retry_at
             .into_iter()
             .chain(flush_at)
-            .fold(next_audit, Instant::min);
+            .fold(next_audit.min(next_bot_check), Instant::min);
         if let Ok(event) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             if events.len() < 1024 {
                 events.extend(event.paths);
@@ -371,7 +385,20 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
         }
         let now = Instant::now();
         let lost = overflow.swap(false, Ordering::Relaxed);
-        let audit = now >= next_audit || lost;
+        // Re-index newly assigned peers without waiting for the five-minute audit.
+        // This also picks up assignments made by the standalone CLI.
+        let mut bots_changed = false;
+        if now >= next_bot_check {
+            next_bot_check = now + Duration::from_secs(5);
+            if let Ok(rows) = store.list_skill_targets_by_tool(crate::core::bot_sync::TOOL) {
+                let keys: Vec<_> = rows.into_iter().map(|t| (t.id, t.status)).collect();
+                if keys != bot_targets {
+                    bots_changed = true;
+                    bot_targets = keys;
+                }
+            }
+        }
+        let audit = now >= next_audit || lost || bots_changed;
         let mut discovery = audit;
         let flush = flush_at.is_some_and(|t| now >= t);
         if lost || flush {
@@ -481,7 +508,7 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
                 retry_at = Some(Instant::now() + CONFIRM);
             }
         }
-        // Lightweight references are derived after peer confirmation, never adopted as sources.
+        // Reconcile membership after content sync so an edit never gets replaced on audit.
         if refresh_bots {
             if let Err(e) = crate::core::bot_sync::auto_sync(&store) {
                 log::warn!("[bots] automatic sync: {e}");

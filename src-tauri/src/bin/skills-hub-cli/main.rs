@@ -34,6 +34,8 @@ fn usage() -> &'static str {
 
 用法：
   skills-hub-cli status                  全库差异一览（A 为最新，母库也参与比较）
+  skills-hub-cli bot-configure           从标准输入读取带 revision 的单次 Bot 配置 JSON
+  skills-hub-cli bot-sync                按当前分配核对和补齐 Bot 副本
   skills-hub-cli bot-status              只读列出各软件的 Bot、共享设置与分配状态（JSON）
   skills-hub-cli orca-status             bot-status 的兼容别名
   skills-hub-cli pull  [技能名...]       把最新的一份铺到所有位置，母库也在其中
@@ -82,6 +84,21 @@ fn run(args: &[String]) -> anyhow::Result<ExitCode> {
         println!("{}", usage());
         return Ok(ExitCode::SUCCESS);
     };
+    if matches!(command.as_str(), "bot-configure" | "bot-sync") {
+        anyhow::ensure!(
+            !dry_run && rest.len() == 1,
+            "Use bot-status for a read-only preview"
+        );
+        let store = app_lib::core::skill_store::SkillStore::new(paths::resolve_db(db_override)?);
+        let change = if command == "bot-configure" {
+            Some(serde_json::from_reader(std::io::stdin().lock())?)
+        } else {
+            None
+        };
+        let view = app_lib::core::bot_sync::overview(&store, change, true)?;
+        println!("{}", serde_json::to_string(&view)?);
+        return Ok(ExitCode::SUCCESS);
+    }
     if matches!(command.as_str(), "bot-status" | "orca-status") {
         let store = app_lib::core::skill_store::SkillStore::new(paths::resolve_db(db_override)?);
         let view = app_lib::core::bot_sync::overview(&store, None, false)?;
@@ -315,6 +332,9 @@ fn cmd_push(ctx: &mut Ctx, names: &[String]) -> anyhow::Result<ExitCode> {
         app_lib::core::peer_sync::push_ignore_rules_to_targets(ctx.store(), skill);
         let central_fp = fingerprint_of(&central);
         for target in ctx.store().list_skill_targets(&skill.id)? {
+            if target.tool == app_lib::core::bot_sync::TOOL {
+                app_lib::core::bot_sync::verify_target(ctx.store(), &target)?;
+            }
             let path = PathBuf::from(&target.target_path);
             if !path.is_dir() || path.as_path() == central.as_path() {
                 continue;

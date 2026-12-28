@@ -1,4 +1,8 @@
-//! Provider-independent Bot references. Keep legacy keys and receipts intact.
+//! Provider-independent assignments: verified native copies and legacy references.
+#[path = "bot_native.rs"]
+mod native;
+pub(crate) use native::{removable, PRIVATE};
+pub use native::{verify_target, TOOL};
 #[path = "orca.rs"]
 mod orca;
 use super::managed_folders::{self, Folder, Kind};
@@ -44,6 +48,8 @@ struct Policy {
     bots: Map<String, Rules>,
     // SHA-256 of the exact entry last written and verified by Hub, per Bot and filename.
     owned: Map<String, Map<String, String>>,
+    native: Set<String>,
+    defaults: Map<String, Set<PathBuf>>,
 }
 
 #[derive(Deserialize)]
@@ -53,15 +59,27 @@ pub enum Change {
         revision: u64,
         skills: Set<String>,
     },
+    Defaults {
+        revision: u64,
+        provider: String,
+        follow: bool,
+    },
     Bot {
+        #[serde(default = "native_default")]
+        native: bool,
         revision: u64,
         key: String,
         rules: Rules,
     },
 }
 
+fn native_default() -> bool {
+    true
+}
+
 #[derive(Serialize)]
 pub struct Bot {
+    native: bool,
     provider: String,
     manual: bool,
     #[serde(skip)]
@@ -97,6 +115,7 @@ struct Source {
 pub struct Overview {
     revision: u64,
     shared: Set<String>,
+    defaults: Vec<String>,
     skills: Vec<Source>,
     bots: Vec<Bot>,
     skipped: usize,
@@ -143,6 +162,7 @@ fn discover(store: &SkillStore, home: &Path, policy: &Policy) -> Result<(Vec<Bot
             })
             .collect();
         bots.push(Bot {
+            native: false,
             key: folder.key.clone(),
             manual: true,
             provider: folder.provider.clone(),
@@ -175,12 +195,17 @@ pub(super) fn forget_empty(store: &SkillStore, key: &str) -> Result<()> {
     let mut policy: Policy = serde_json::from_str(&raw)?;
     ensure!(
         !policy.owned.contains_key(key)
+            && !store
+                .list_skill_targets_by_tool(TOOL)?
+                .iter()
+                .any(|t| t.instance == key)
             && !policy
                 .bots
                 .get(key)
                 .is_some_and(|r| r.follow || !r.include.is_empty()),
         "FOLDER_ASSIGNED"
     );
+    policy.native.remove(key);
     if policy.bots.remove(key).is_some() {
         policy.revision += 1;
         store.set_setting(KEY, &serde_json::to_string(&policy)?)?;
@@ -467,18 +492,48 @@ fn sync_bot(bot: &mut Bot, skills: &[Source], policy: &mut Policy, apply: bool) 
 
 fn run(store: &SkillStore, home: &Path, change: Option<Change>, apply: bool) -> Result<Overview> {
     let _guard = lock()?;
+    let _sync = if apply {
+        Some(super::peer_sync::lock_peer_sync()?)
+    } else {
+        None
+    };
     let raw = store.get_setting(KEY)?;
     let mut policy: Policy = serde_json::from_str(raw.as_deref().unwrap_or("{}"))?;
     let (mut bots, skipped) = discover(store, home, &policy)?;
-    let skills = catalog(store, home, bots.iter().any(|b| b.manual))?;
+    let skills = catalog(store, home, true)?;
+    let mut changed = false;
     if let Some(change) = change {
+        ensure!(apply, "Read-only Bot scan");
         let valid = |ids: &Set<String>| ids.iter().all(|id| skills.iter().any(|s| &s.id == id));
         match change {
             Change::Shared { revision, skills } => {
                 ensure!(revision == policy.revision && valid(&skills), "ORCA_STALE");
                 policy.shared = skills;
             }
+            Change::Defaults {
+                revision,
+                provider,
+                follow,
+            } => {
+                ensure!(
+                    revision == policy.revision && bots.iter().any(|b| b.provider == provider),
+                    "ORCA_STALE"
+                );
+                if follow {
+                    ensure!(skipped == 0, "ORCA_STALE");
+                    policy.defaults.insert(
+                        provider.clone(),
+                        bots.iter()
+                            .filter(|b| b.provider == provider)
+                            .map(|b| b.root.clone())
+                            .collect(),
+                    );
+                } else {
+                    policy.defaults.remove(&provider);
+                }
+            }
             Change::Bot {
+                native,
                 revision,
                 key,
                 rules,
@@ -494,17 +549,45 @@ fn run(store: &SkillStore, home: &Path, change: Option<Change>, apply: bool) -> 
                         && rules.include.is_disjoint(&rules.exclude),
                     "ORCA_STALE"
                 );
+                // Keep a 2.4 assignment on references until the user has withdrawn them.
+                if native && !policy.owned.contains_key(&key) {
+                    policy.native.insert(key.clone());
+                }
                 bot.rules = rules.clone();
                 policy.bots.insert(key, rules);
             }
         }
+        changed = true;
+    }
+    if apply {
+        for bot in &mut bots {
+            if let Some(seen) = policy.defaults.get_mut(&bot.provider) {
+                if seen.insert(bot.root.clone()) {
+                    changed = true;
+                    if !policy.bots.contains_key(&bot.key) && !policy.owned.contains_key(&bot.key) {
+                        bot.rules.follow = true;
+                        policy.bots.insert(bot.key.clone(), bot.rules.clone());
+                        policy.native.insert(bot.key.clone());
+                    }
+                }
+            }
+        }
+    }
+    if changed {
         policy.revision += 1;
         // Commit intent first. An interrupted or locked destination will be retried on audit.
         store.set_setting(KEY, &serde_json::to_string(&policy)?)?;
     }
     let before = policy.owned.clone();
+    let targets = store.list_skill_targets_by_tool(TOOL)?;
     for bot in &mut bots {
-        sync_bot(bot, &skills, &mut policy, apply);
+        bot.native = policy.native.contains(&bot.key)
+            || (!policy.bots.contains_key(&bot.key) && !policy.owned.contains_key(&bot.key));
+        if bot.native {
+            native::sync(store, bot, &skills, &policy, &targets, apply);
+        } else {
+            sync_bot(bot, &skills, &mut policy, apply);
+        }
     }
     if apply && before != policy.owned {
         store.set_setting(KEY, &serde_json::to_string(&policy)?)?;
@@ -517,6 +600,7 @@ fn run(store: &SkillStore, home: &Path, change: Option<Change>, apply: bool) -> 
     Ok(Overview {
         revision: policy.revision,
         shared: policy.shared,
+        defaults: policy.defaults.into_keys().collect(),
         skills,
         bots,
         skipped,

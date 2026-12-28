@@ -115,6 +115,7 @@ fn configure(store: &SkillStore, home: &Path, idx: usize, follow: bool, mode: i8
         store,
         home,
         Some(Change::Bot {
+            native: false, // simulate 2.4 clients with existing aliases
             revision: view.revision,
             key: view.bots[idx].key.clone(),
             rules,
@@ -308,5 +309,157 @@ fn replaced_directory_never_receives_an_old_assignment() -> Result<()> {
     assert_eq!(overview.skipped, 1);
     assert_eq!(overview.offline, 1);
     assert!(!root.join("hub-demo").exists());
+    Ok(())
+}
+
+fn native_change(store: &SkillStore, home: &Path, index: usize, enable: bool) -> Result<Overview> {
+    let view = run(store, home, None, false)?;
+    let selected: Vec<_> = enable.then_some("s").into_iter().collect();
+    // Same payload as both the quick picker and advanced editor.
+    let change =
+        serde_json::from_value(serde_json::json!({"scope":"bot","revision":view.revision,
+        "key":view.bots[index].key,"rules":{"follow":false,"include":selected,"exclude":[]}}))?;
+    run(store, home, Some(change), true)
+}
+
+#[test]
+fn native_peers_edit_in_both_directions_preserve_private_data_and_conflict() -> Result<()> {
+    use crate::core::peer_sync::{reconcile_skill, ReconcileOutcome};
+    let (temp, store) = fixture();
+    let h = temp.path();
+    let lib = h.join("library/demo");
+    let a = h.join(".orca/bots/bot/skills/demo");
+    let b = h.join(".orca/bots/bot-2/skills/demo");
+    let skill = store.get_skill_by_id("s")?.unwrap();
+    fs::create_dir(lib.join("scripts"))?;
+    fs::write(lib.join("scripts/shared"), "first")?;
+    fs::create_dir(lib.join(".maintenance"))?;
+    fs::write(lib.join(".maintenance/private"), "never broadcast")?;
+    reconcile_skill(&store, &skill, false)?;
+    assert_eq!(
+        native_change(&store, h, 0, true)?.bots[0].states["s"],
+        "synced"
+    );
+    assert_eq!(
+        native_change(&store, h, 1, true)?.bots[1].states["s"],
+        "synced"
+    );
+    assert_eq!(store.list_skill_targets_by_tool(TOOL)?.len(), 2);
+    assert!(!a.join(".maintenance").exists() && !b.join(".maintenance").exists());
+    reconcile_skill(&store, &skill, false)?;
+    fs::write(a.join(".env"), "test only")?;
+    fs::write(a.join("scripts/.env.local"), "nested")?;
+    fs::write(a.join("scripts/shared"), "from a")?;
+    let reopened = SkillStore::new(store.db_path().to_owned());
+    assert!(matches!(
+        reconcile_skill(&reopened, &skill, false)?,
+        ReconcileOutcome::Adopted { .. }
+    ));
+    assert_eq!(fs::read_to_string(b.join("scripts/shared"))?, "from a");
+    assert_eq!(fs::read_to_string(lib.join("scripts/shared"))?, "from a");
+    assert_eq!(
+        fs::read_to_string(lib.join(".maintenance/private"))?,
+        "never broadcast"
+    );
+    assert!(!lib.join(".env").exists() && !b.join(".env").exists());
+    fs::write(lib.join("scripts/shared"), "from library")?;
+    reconcile_skill(&reopened, &skill, false)?;
+    assert_eq!(
+        fs::read_to_string(a.join("scripts/shared"))?,
+        "from library"
+    );
+    assert_eq!(fs::read_to_string(a.join(".env"))?, "test only");
+    assert!(!lib.join("scripts/.env.local").exists());
+    assert_eq!(fs::read_to_string(a.join("scripts/.env.local"))?, "nested");
+    fs::write(a.join("scripts/shared"), "a")?;
+    fs::write(b.join("scripts/shared"), "b")?;
+    assert!(matches!(
+        reconcile_skill(&reopened, &skill, false)?,
+        ReconcileOutcome::Conflict { .. }
+    ));
+    assert_eq!(run(&store, h, None, true)?.bots[0].states["s"], "conflict");
+    assert_eq!(fs::read_to_string(a.join("scripts/shared"))?, "a");
+    assert_eq!(fs::read_to_string(b.join("scripts/shared"))?, "b");
+    assert_eq!(
+        fs::read_to_string(lib.join("scripts/shared"))?,
+        "from library"
+    );
+    assert_eq!(
+        native_change(&store, h, 0, false)?.bots[0].states["s"],
+        "conflict"
+    );
+    assert!(a.join(".env").is_file());
+    Ok(())
+}
+
+#[test]
+fn native_defaults_only_follow_for_new_folders_and_recheck_identity() -> Result<()> {
+    let (temp, store) = fixture();
+    let h = temp.path();
+    run(
+        &store,
+        h,
+        Some(Change::Shared {
+            revision: 0,
+            skills: Set::from(["s".into()]),
+        }),
+        true,
+    )?;
+    run(
+        &store,
+        h,
+        Some(Change::Defaults {
+            revision: 1,
+            provider: "Orca".into(),
+            follow: true,
+        }),
+        true,
+    )?;
+    let root = bot(h, "bot-3", "new");
+    let view = run(&store, h, None, true)?;
+    assert!(view.bots[2].native && view.bots[2].rules.follow);
+    assert!(root.join("demo/SKILL.md").exists());
+    assert!(!view.bots[0].rules.follow && !view.bots[1].rules.follow);
+    let t = store.list_skill_targets_by_tool(TOOL)?.remove(0);
+    verify_target(&store, &t)?;
+    bot(h, "bot-3", "new identity");
+    assert!(verify_target(&store, &t).is_err());
+    assert!(!run(&store, h, None, true)?.bots[2].rules.follow);
+    Ok(())
+}
+
+#[test]
+fn native_manual_folders_and_local_name_collisions() -> Result<()> {
+    let (temp, store) = fixture();
+    let h = temp.path();
+    let root = h.join("managed");
+    fs::create_dir(&root)?;
+    managed_folders::register(
+        &store,
+        &h.join("library"),
+        managed_folders::Registration {
+            kind: Kind::Bot,
+            provider: "Example".into(),
+            name: "New".into(),
+            root: root.clone(),
+        },
+    )?;
+    let local = h.join(".orca/bots/bot/skills/demo");
+    fs::create_dir(&local)?;
+    fs::write(local.join("SKILL.md"), "local")?;
+    assert_eq!(
+        native_change(&store, h, 0, true)?.bots[0].states["s"],
+        "conflict"
+    );
+    assert_eq!(fs::read_to_string(local.join("SKILL.md"))?, "local");
+    assert_eq!(
+        native_change(&store, h, 2, true)?.bots[2].states["s"],
+        "synced"
+    );
+    assert!(root.join("demo/SKILL.md").is_file());
+    assert!(!root.join("hub-demo").exists());
+    native_change(&store, h, 2, false)?;
+    assert!(!root.join("demo").exists());
+    assert!(store.list_skill_targets_by_tool(TOOL)?.is_empty());
     Ok(())
 }

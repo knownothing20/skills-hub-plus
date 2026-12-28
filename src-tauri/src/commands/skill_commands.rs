@@ -291,6 +291,7 @@ pub fn get_managed_skills_impl_with_icon_budget(
                 .list_skill_targets(&skill.id)
                 .unwrap_or_default()
                 .into_iter()
+                .filter(|t| t.tool != crate::core::bot_sync::TOOL)
                 .map(|target| {
                     let role = classify_target_role(
                         &central_for_role,
@@ -412,11 +413,12 @@ pub async fn set_skill_enabled(
             let moved = move_managed_targets_to_trash(&store, &active_targets, &skill.name)?;
             let persist_result = (|| -> anyhow::Result<()> {
                 for target in &targets {
-                    store.update_skill_target_status(
+                    store.update_skill_target_status_instance(
                         &skillId,
                         &target.tool,
                         &target.scope,
                         target.project_path.as_deref(),
+                        &target.instance,
                         "disabled",
                     )?;
                 }

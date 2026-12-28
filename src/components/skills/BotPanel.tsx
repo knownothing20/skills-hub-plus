@@ -103,16 +103,24 @@ export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSele
       </div>}
       {Object.entries(bot.states).filter(([id]) => !current(id)).map(([id,state]) =>
         <p className="orca-warning" key={id}>{id} · {t('bots.' + state)}</p>)}
-    </> : <p>{t('bots.sharedHint', { count: data.bots.filter(b => b.rules.follow).length })}</p>}
+    </> : <>
+      <p>{t('bots.sharedHint', { count: data.bots.filter(b => b.rules.follow).length })}</p>
+      {providers.map(app => <label key={app} className="orca-follow">
+        <input type="checkbox" disabled={dirty || (!!data.skipped && !data.defaults?.includes(app))}
+          checked={data.defaults?.includes(app) ?? false}
+          onChange={e => submit('bot_configure', { scope: 'defaults', revision: data.revision, provider: app, follow: e.target.checked })}/>
+        {t('bots.autoFollow', { app })}
+      </label>)}
+    </>}
     <div className="orca-list">
       {visible.map(skill => {
         const { id, name } = skill
-        const ready = bot ? (bot.manual ? skill.folder_ready : skill.ready) : skill.ready || skill.folder_ready
+        const ready = bot ? (bot.native || bot.manual ? skill.folder_ready : skill.ready) : skill.ready || skill.folder_ready
         const selected = bot ? assigned(rules, data.shared, id) : rules.include.includes(id)
         const status = bot?.states[id]
         const changed = bot ? selected !== assigned(saved, data.shared, id) : selected !== saved.include.includes(id)
         return <div key={id} className="orca-row" data-selected={selected}>
-          <div><strong>{name}</strong> <small>{skill.version && 'v' + skill.version} · {!bot?.manual && skill.codex ? 'Codex' : t('bots.library')}</small></div>
+          <div><strong>{name}</strong> <small>{skill.version && 'v' + skill.version} · {bot?.native ? t('bots.native') : !bot?.manual && skill.codex ? 'Codex' : t('bots.library')}</small></div>
           <span data-state={changed ? 'pending' : status ?? (ready ? '' : 'unavailable')}>
             {changed ? t(selected ? 'bots.willAdd' : 'bots.willDrop')
               : status ? t('bots.' + status) : !ready ? t('bots.unavailable')
@@ -130,7 +138,7 @@ export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSele
       {!visible.length && <p>{t('bots.noMatch')}</p>}
     </div>
     <div className="orca-footer">
-      <span>{dirty ? t('bots.preview', { count: affected }) : t('bots.note')}</span>
+      <span>{dirty ? t('bots.preview', { count: affected }) : t(bot?.native === false ? 'bots.legacy' : 'bots.note')}</span>
       {dirty && <button type="button" onClick={() => { setDraft(null); setConfirmDrop(false) }}>{t('bots.reset')}</button>}
       <button type="button" className={confirmDrop ? 'confirm-drop' : 'orca-save'} disabled={!dirty} onClick={save}>{t(confirmDrop ? 'accounts.confirm' : 'bots.save')}</button>
     </div>
