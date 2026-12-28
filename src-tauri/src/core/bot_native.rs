@@ -47,7 +47,7 @@ pub fn verify_target(store: &SkillStore, t: &SkillTargetRecord) -> Result<()> {
         ensure!(f.root == root, "Folder changed");
         f.check()?;
     } else {
-        orca::verify_root(root, &t.instance)?;
+        orca::verify_root(root, &t.instance, &policy)?;
     }
     plain(path, true)?;
     plain(&path.join("SKILL.md"), false)?;

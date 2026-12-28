@@ -463,3 +463,147 @@ fn native_manual_folders_and_local_name_collisions() -> Result<()> {
     assert!(store.list_skill_targets_by_tool(TOOL)?.is_empty());
     Ok(())
 }
+
+fn switch_engine(home: &Path, id: &str, engine: &str, model: &str) -> Result<()> {
+    fs::write(
+        home.join(".orca/bots/bot/bot.json"),
+        serde_json::json!({
+            "id":id,"name":"Renamed","agent":engine,"model":model
+        })
+        .to_string(),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn native_assignment_survives_model_and_arbitrary_engine_switches() -> Result<()> {
+    use crate::core::peer_sync::reconcile_skill;
+    let (tmp, store) = fixture();
+    let home = tmp.path();
+    let skill = store.get_skill_by_id("s")?.unwrap();
+    let lib = home.join("library/demo");
+    let copy = home.join(".orca/bots/bot/skills/demo");
+    fs::write(lib.join("public"), "original")?;
+    reconcile_skill(&store, &skill, false)?;
+    let first = native_change(&store, home, 0, true)?;
+    let target = store.list_skill_targets_by_tool(TOOL)?.remove(0);
+    fs::write(copy.join(".env"), "local only")?;
+    for (agent, model) in [
+        ("codex", "new-model"),
+        ("other-engine", "a"),
+        ("opencode2", "b"),
+        ("codex", "c"),
+    ] {
+        switch_engine(home, "one", agent, model)?;
+        let view = run(&store, home, None, true)?;
+        assert_eq!(view.revision, first.revision);
+        assert_eq!(view.bots[0].key, first.bots[0].key);
+        assert_eq!(view.bots[0].engine, agent);
+        assert_eq!(view.offline, 0);
+        assert_eq!(view.bots[0].states["s"], "synced");
+        verify_target(&store, &target)?;
+        assert_eq!(store.list_skill_targets_by_tool(TOOL)?[0].id, target.id);
+    }
+    fs::write(copy.join("public"), "from bot")?;
+    reconcile_skill(&store, &skill, false)?;
+    assert_eq!(fs::read_to_string(lib.join("public"))?, "from bot");
+    switch_engine(home, "one", "another-provider", "v")?;
+    fs::write(lib.join("public"), "from library")?;
+    reconcile_skill(&store, &skill, false)?;
+    assert_eq!(fs::read_to_string(copy.join("public"))?, "from library");
+    assert!(!lib.join(".env").exists());
+    assert_eq!(fs::read_to_string(copy.join(".env"))?, "local only");
+    bot(home, "bot-2", "one");
+    assert!(verify_target(&store, &target).is_err());
+    bot(home, "bot-2", "two");
+    switch_engine(home, "replacement", "another-provider", "v")?;
+    assert!(verify_target(&store, &target).is_err());
+    let replaced = run(&store, home, None, true)?;
+    assert_eq!(replaced.offline, 1);
+    assert!(replaced.bots[0].rules.include.is_empty());
+    Ok(())
+}
+
+#[test]
+fn legacy_binding_pins_once_and_preserves_offline_receipts() -> Result<()> {
+    use crate::core::peer_sync::reconcile_skill;
+    let (tmp, store) = fixture();
+    let home = tmp.path();
+    let skill = store.get_skill_by_id("s")?.unwrap();
+    let key = hash("one\0bot\0opencode2");
+    let mut policy = Policy::default();
+    policy
+        .bots
+        .entry(key.clone())
+        .or_default()
+        .include
+        .insert("s".into());
+    policy.native.insert(key.clone());
+    let old = serde_json::to_string(&policy)?;
+    store.set_setting(KEY, &old)?;
+    let lib = home.join("library/demo");
+    fs::write(lib.join("public"), "v1")?;
+    reconcile_skill(&store, &skill, false)?;
+    let preview = run(&store, home, None, false)?;
+    assert_eq!(preview.bots[0].key, key);
+    assert_eq!(store.get_setting(KEY)?.unwrap(), old);
+    let view = run(&store, home, None, true)?;
+    assert_eq!(view.offline, 0);
+    assert_eq!(view.revision, 1);
+    let target = store.list_skill_targets_by_tool(TOOL)?.remove(0);
+    let path = Path::new(&target.target_path);
+    assert_eq!(target.instance, key);
+    // Simulate a pre-upgrade peer paused during a host change.
+    store.set_setting(KEY, &old)?;
+    let paused = format!("account_paused_v1:{}", target.id);
+    let fp = crate::core::peer_sync::snapshot_fingerprint(
+        &crate::core::peer_sync::checked_snapshot(path)?,
+    );
+    store.set_setting(&paused, &fp)?;
+    assert_eq!(store.paused_bot_skills()?, ["s"]);
+    fs::write(lib.join("public"), "v2")?;
+    let snap = crate::core::peer_sync::checked_snapshot(&lib)?;
+    store.replace_skill_baseline(
+        "s",
+        &snap
+            .into_iter()
+            .map(|(k, (h, n))| (k, h, n))
+            .collect::<Vec<_>>(),
+    )?;
+    let reopened = SkillStore::new(store.db_path().to_owned());
+    run(&reopened, home, None, true)?;
+    switch_engine(home, "one", "future-engine", "new")?;
+    reconcile_skill(&reopened, &skill, false)?;
+    assert_eq!(fs::read_to_string(path.join("public"))?, "v2");
+    assert_eq!(store.get_setting(&paused)?.as_deref(), Some(""));
+    assert!(store.paused_bot_skills()?.is_empty());
+    let next = run(&store, home, None, true)?;
+    assert_eq!(next.revision, 1);
+    assert_eq!(next.bots[0].key, key);
+    assert_eq!(next.bots[0].states["s"], "synced");
+    assert_eq!(store.list_skill_targets_by_tool(TOOL)?[0].id, target.id);
+    Ok(())
+}
+
+#[test]
+fn multiple_historical_assignments_are_never_merged() -> Result<()> {
+    let (tmp, store) = fixture();
+    let mut p = Policy::default();
+    for engine in ["codex", "opencode2"] {
+        p.bots
+            .entry(hash(format!("one\0bot\0{engine}")))
+            .or_default()
+            .include
+            .insert("s".into());
+    }
+    let raw = serde_json::to_string(&p)?;
+    store.set_setting(KEY, &raw)?;
+    let view = run(&store, tmp.path(), None, true)?;
+    assert_eq!((view.skipped, view.offline), (1, 2));
+    assert!(store.list_skill_targets_by_tool(TOOL)?.is_empty());
+    assert_eq!(store.get_setting(KEY)?.unwrap(), raw);
+    assert!(store
+        .set_setting_if_current(KEY, Some("stale"), "bad")
+        .is_err());
+    Ok(())
+}

@@ -21,20 +21,79 @@ fn identify(dir: &Path) -> Result<Identity> {
     let raw = fs::read_to_string(cfg)?;
     let identity: Identity = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
     ensure!(
-        !identity.id.trim().is_empty() && !identity.agent.trim().is_empty(),
+        !identity.id.trim().is_empty()
+            && !identity.agent.trim().is_empty()
+            && !identity.id.contains('\0')
+            && !identity.agent.contains('\0'),
         "Missing Bot identity"
     );
     Ok(identity)
 }
 
-fn bot_key(id: &Identity, folder: &str) -> String {
-    // A recreated Bot, moved directory or a different engine must not inherit a previous grant.
-    hash(format!("{}\0{}\0{}", id.id, folder, id.agent))
+// Bot ID and folder name are the provider's identity. The model and engine
+// are runtime choices; neither grants a new Bot access to an existing copy.
+fn bot_key(id: &str, folder: &str) -> String {
+    hash(format!("Orca\0{id}\0{folder}"))
 }
 
-fn inspect_bot(dir: PathBuf, folder: String, policy: &Policy) -> Result<(String, Bot)> {
+fn old_key(id: &str, folder: &str, engine: &str) -> String {
+    hash(format!("{id}\0{folder}\0{engine}"))
+}
+
+fn resolve_binding(
+    id: &str,
+    folder: &str,
+    policy: &Policy,
+    engines: &Set<String>,
+) -> Result<(String, Option<String>)> {
+    let stable = bot_key(id, folder);
+    let known = |key: &String| {
+        policy.bots.contains_key(key)
+            || policy.owned.contains_key(key)
+            || policy.native.contains(key)
+    };
+    let mut matches = engines
+        .iter()
+        .chain(policy.legacy_engines.get(&stable))
+        .map(|engine| (old_key(id, folder, engine), engine.clone()))
+        .filter(|(key, _)| known(key))
+        .collect::<Map<_, _>>();
+    if let Some((key, engine)) = matches.pop_first() {
+        ensure!(
+            matches.is_empty() && !known(&stable),
+            "Ambiguous Bot assignments"
+        );
+        if let Some(bound) = policy.legacy_engines.get(&stable) {
+            ensure!(*bound == engine, "Legacy binding changed");
+        }
+        return Ok((key, Some(engine)));
+    }
+    ensure!(
+        !policy.legacy_engines.contains_key(&stable),
+        "Missing legacy assignment"
+    );
+    Ok((stable, None))
+}
+
+// Only for reconstructing historical keys. New engines need no registration.
+// Include other installed Bots' providers even when the old one is no longer active here.
+fn legacy_candidates() -> Set<String> {
+    [
+        "codex",
+        "opencode",
+        "opencode2",
+        "claude",
+        "claude-code",
+        "gemini",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+fn inspect_bot(dir: PathBuf, folder: String) -> Result<(String, Bot)> {
     let identity = identify(&dir)?;
-    let key = bot_key(&identity, &folder);
+    let key = bot_key(&identity.id, &folder);
     let root = dir.join("skills");
     let mut local = Map::new();
     for parent in [
@@ -82,7 +141,8 @@ fn inspect_bot(dir: PathBuf, folder: String, policy: &Policy) -> Result<(String,
             provider: "Orca".into(),
             manual: false,
             source: SourceKind::Native(check_bot),
-            rules: policy.bots.get(&key).cloned().unwrap_or_default(),
+            rules: Rules::default(),
+            legacy: None,
             key,
             name: identity.name,
             folder,
@@ -92,6 +152,13 @@ fn inspect_bot(dir: PathBuf, folder: String, policy: &Policy) -> Result<(String,
             states: Map::new(),
         },
     ))
+}
+
+fn bot_folder(folder: &str) -> bool {
+    folder == "bot"
+        || folder
+            .strip_prefix("bot-")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
 }
 
 pub(super) fn discover(home: &Path, policy: &Policy) -> Result<(Vec<Bot>, usize)> {
@@ -111,14 +178,10 @@ pub(super) fn discover(home: &Path, policy: &Policy) -> Result<(Vec<Bot>, usize)
     for item in fs::read_dir(base)? {
         let item = item?;
         let folder = item.file_name().to_string_lossy().into_owned();
-        if folder != "bot"
-            && !folder
-                .strip_prefix("bot-")
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
-        {
+        if !bot_folder(&folder) {
             continue;
         }
-        match inspect_bot(item.path(), folder, policy) {
+        match inspect_bot(item.path(), folder) {
             Ok((id, bot)) => {
                 *counts.entry(id.clone()).or_insert(0usize) += 1;
                 found.push((id, bot));
@@ -130,8 +193,18 @@ pub(super) fn discover(home: &Path, policy: &Policy) -> Result<(Vec<Bot>, usize)
         }
     }
     let mut bots = vec![];
-    for (id, bot) in found {
+    let mut engines = legacy_candidates();
+    engines.extend(found.iter().map(|(_, bot)| bot.engine.clone()));
+    for (id, mut bot) in found {
         if counts[&id] == 1 {
+            let Ok((key, legacy)) = resolve_binding(&id, &bot.folder, policy, &engines) else {
+                log::warn!("Conflicting assignments for {}", bot.folder);
+                skipped += 1;
+                continue;
+            };
+            bot.legacy = legacy.map(|engine| (bot.key.clone(), engine));
+            bot.rules = policy.bots.get(&key).cloned().unwrap_or_default();
+            bot.key = key;
             bots.push(bot)
         } else {
             skipped += 1;
@@ -148,17 +221,22 @@ pub(super) fn discover(home: &Path, policy: &Policy) -> Result<(Vec<Bot>, usize)
 
 fn check_bot(bot: &Bot) -> Result<()> {
     let dir = bot.root.parent().context("Missing Bot")?;
-    ensure!(
-        bot_key(&identify(dir)?, &bot.folder) == bot.key,
-        "Bot changed"
-    );
+    let current = identify(dir)?;
+    let stable = bot_key(&current.id, &bot.folder);
+    let valid = match &bot.legacy {
+        Some((saved, engine)) => {
+            *saved == stable && old_key(&current.id, &bot.folder, engine) == bot.key
+        }
+        None => stable == bot.key,
+    };
+    ensure!(valid, "Bot changed");
     if safe_fs::path_entry_exists(&bot.root)? {
         plain(&bot.root, true)?;
     }
     Ok(())
 }
 
-pub(super) fn verify_root(root: &Path, key: &str) -> Result<()> {
+pub(super) fn verify_root(root: &Path, key: &str, policy: &Policy) -> Result<()> {
     let dir = root.parent().context("Bot folder missing")?;
     let folder = dir
         .file_name()
@@ -168,9 +246,26 @@ pub(super) fn verify_root(root: &Path, key: &str) -> Result<()> {
     #[cfg(not(test))]
     ensure!(Some(home) == dirs::home_dir().as_deref(), "Unexpected home");
     ensure!(
-        root == home.join(".orca/bots").join(folder).join("skills")
-            && bot_key(&identify(dir)?, folder) == key,
-        "Bot identity changed"
+        root == home.join(".orca/bots").join(folder).join("skills"),
+        "Unexpected Bot path"
     );
+    let current = identify(dir)?;
+    ensure!(bot_folder(folder), "Unexpected Bot folder");
+    let mut engines = legacy_candidates();
+    engines.insert(current.agent);
+    // Peer sync runs independently of the UI scan. It must also reject a cloned ID.
+    for entry in fs::read_dir(dir.parent().context("Missing Bot root")?)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == folder || !name.to_str().is_some_and(bot_folder) {
+            continue;
+        }
+        if let Ok(other) = identify(&entry.path()) {
+            ensure!(other.id != current.id, "Duplicate Bot identity");
+            engines.insert(other.agent);
+        }
+    }
+    let (expected, _) = resolve_binding(&current.id, folder, policy, &engines)?;
+    ensure!(expected == key, "Bot identity changed");
     plain(root, true)
 }

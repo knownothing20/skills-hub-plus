@@ -50,6 +50,10 @@ struct Policy {
     owned: Map<String, Map<String, String>>,
     native: Set<String>,
     defaults: Map<String, Set<PathBuf>>,
+    // Stable identity -> engine used to generate a pre-2.7 opaque assignment ID.
+    // Preserve existing target IDs, pause receipts and session tracking keys.
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    legacy_engines: Map<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +88,8 @@ pub struct Bot {
     manual: bool,
     #[serde(skip)]
     source: SourceKind,
+    #[serde(skip)]
+    legacy: Option<(String, String)>,
     key: String,
     name: String,
     folder: String,
@@ -164,6 +170,7 @@ fn discover(store: &SkillStore, home: &Path, policy: &Policy) -> Result<(Vec<Bot
         bots.push(Bot {
             native: false,
             key: folder.key.clone(),
+            legacy: None,
             manual: true,
             provider: folder.provider.clone(),
             name: folder.name.clone(),
@@ -561,6 +568,15 @@ fn run(store: &SkillStore, home: &Path, change: Option<Change>, apply: bool) -> 
     }
     if apply {
         for bot in &mut bots {
+            if let Some((stable, previous)) = &bot.legacy {
+                if !policy.legacy_engines.contains_key(stable) {
+                    check_bot(bot)?;
+                    policy
+                        .legacy_engines
+                        .insert(stable.clone(), previous.clone());
+                    changed = true;
+                }
+            }
             if let Some(seen) = policy.defaults.get_mut(&bot.provider) {
                 if seen.insert(bot.root.clone()) {
                     changed = true;
@@ -576,7 +592,7 @@ fn run(store: &SkillStore, home: &Path, change: Option<Change>, apply: bool) -> 
     if changed {
         policy.revision += 1;
         // Commit intent first. An interrupted or locked destination will be retried on audit.
-        store.set_setting(KEY, &serde_json::to_string(&policy)?)?;
+        store.set_setting_if_current(KEY, raw.as_deref(), &serde_json::to_string(&policy)?)?;
     }
     let before = policy.owned.clone();
     let targets = store.list_skill_targets_by_tool(TOOL)?;

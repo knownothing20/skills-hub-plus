@@ -411,6 +411,30 @@ impl SkillStore {
         })
     }
 
+    /// Avoid losing a simultaneous desktop/CLI edit on the first identity upgrade.
+    pub(crate) fn set_setting_if_current(
+        &self,
+        key: &str,
+        prior: Option<&str>,
+        value: &str,
+    ) -> Result<()> {
+        self.with_conn(|conn| {
+            let count = if let Some(prior) = prior {
+                conn.execute(
+                    "UPDATE settings SET value=?1 WHERE key=?2 AND value=?3",
+                    params![value, key, prior],
+                )?
+            } else {
+                conn.execute(
+                    "INSERT OR IGNORE INTO settings(key,value) VALUES(?1,?2)",
+                    params![key, value],
+                )?
+            };
+            anyhow::ensure!(count == 1, "ORCA_STALE");
+            Ok(())
+        })
+    }
+
     pub fn get_local_now_string(&self) -> Result<String> {
         self.with_conn(|conn| {
             conn.query_row("SELECT datetime('now', 'localtime')", [], |row| row.get(0))
@@ -598,6 +622,19 @@ impl SkillStore {
             transaction
                 .commit()
                 .context("commit restored targets and enabled Skill")
+        })
+    }
+
+    /// Paused peers can become eligible without changing a single Skill file.
+    pub(crate) fn paused_bot_skills(&self) -> Result<Vec<String>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT t.skill_id FROM skill_targets t JOIN settings s
+                 ON s.key = 'account_paused_v1:' || t.id
+                 WHERE t.tool=?1 AND t.status='ok' AND s.value<>''",
+            )?;
+            let rows = stmt.query_map([super::bot_sync::TOOL], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
 

@@ -524,6 +524,11 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
             if lost {
                 dirty.extend(skills.iter().map(|s| s.id.clone()));
             }
+            // The clean checkpoint predates any engine change. Recheck paused
+            // copies against their saved fingerprint even if mtimes match.
+            if let Ok(paused) = store.paused_bot_skills() {
+                dirty.extend(paused);
+            }
             next_audit = now
                 + if watcher.is_some() && watching.len() == index.roots.len() {
                     AUDIT
