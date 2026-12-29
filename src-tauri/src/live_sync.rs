@@ -12,10 +12,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
-    },
+    sync::{mpsc, Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager};
@@ -358,6 +355,48 @@ impl RegistryProbe {
     }
 }
 
+/// Beyond this many dropped paths, the loss is treated as unknown.
+const LOST_PATHS: usize = 4096;
+
+/// Events that could not be queued: the queue was full or the batch was at
+/// its cap. Kept precise while bounded, so the loss stays scoped.
+#[derive(Default)]
+struct Lost {
+    paths: BTreeSet<PathBuf>,
+    structural: BTreeSet<PathBuf>,
+    unknown: bool,
+}
+
+impl Lost {
+    fn record(&mut self, event: &Event) {
+        if self.unknown {
+            return;
+        }
+        if self.paths.len() + event.paths.len() > LOST_PATHS {
+            self.unknown = true;
+            self.paths.clear();
+            self.structural.clear();
+            return;
+        }
+        if is_structural(&event.kind) {
+            self.structural.extend(event.paths.iter().cloned());
+        }
+        self.paths.extend(event.paths.iter().cloned());
+    }
+}
+
+// A poisoned lock still holds valid sets; losing them would only widen a recheck.
+fn lock_lost(lost: &Mutex<Lost>) -> MutexGuard<'_, Lost> {
+    lost.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn is_structural(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+    )
+}
+
 /// Recursively watched roots that were themselves created, removed or renamed.
 /// Their watch handle may now point at a deleted or moved directory.
 fn replaced_roots(structural: &BTreeSet<PathBuf>, watching: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
@@ -650,18 +689,22 @@ fn run<R: tauri::Runtime>(
     tx: mpsc::SyncSender<Msg>,
     rx: mpsc::Receiver<Msg>,
 ) {
-    let overflow = Arc::new(AtomicBool::new(false));
-    let flag = overflow.clone();
+    let dropped = Arc::new(Mutex::new(Lost::default()));
+    let dropped_in_watcher = dropped.clone();
     let send = tx.clone();
     let mut watcher =
         notify::recommended_watcher(move |event: notify::Result<Event>| match event {
             Ok(e) if matches!(e.kind, EventKind::Access(_)) => {}
             Ok(e) if !e.need_rescan() && !e.paths.is_empty() => {
-                if send.try_send(Msg::Fs(e)).is_err() {
-                    flag.store(true, Ordering::Relaxed);
+                if let Err(
+                    mpsc::TrySendError::Full(Msg::Fs(e))
+                    | mpsc::TrySendError::Disconnected(Msg::Fs(e)),
+                ) = send.try_send(Msg::Fs(e))
+                {
+                    lock_lost(&dropped_in_watcher).record(&e);
                 }
             }
-            _ => flag.store(true, Ordering::Relaxed),
+            _ => lock_lost(&dropped_in_watcher).unknown = true,
         })
         .map_err(|err| log::warn!("Filesystem watcher unavailable: {err}"))
         .ok();
@@ -700,17 +743,12 @@ fn run<R: tauri::Runtime>(
         match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(Msg::Fs(event)) => {
                 if events.len() < 1024 {
-                    if matches!(
-                        event.kind,
-                        EventKind::Create(_)
-                            | EventKind::Remove(_)
-                            | EventKind::Modify(ModifyKind::Name(_))
-                    ) {
+                    if is_structural(&event.kind) {
                         structural.extend(event.paths.iter().cloned());
                     }
                     events.extend(event.paths);
                 } else {
-                    overflow.store(true, Ordering::Relaxed);
+                    lock_lost(&dropped).record(&event);
                 }
                 flush_at.get_or_insert_with(|| Instant::now() + QUIET);
                 if Instant::now() < deadline.min(flush_at.unwrap()) {
@@ -732,7 +770,22 @@ fn run<R: tauri::Runtime>(
         // that bailed out early (registry unavailable) until it is scheduled.
         let full = waiters.iter().any(|w| w.ids.is_none());
         let now = Instant::now();
-        let lost = overflow.swap(false, Ordering::Relaxed);
+        // Dropped events with known paths are classified like any other event,
+        // so only their own skills are rechecked. Only an unknown loss (watcher
+        // error, rescan request, too many paths) falls back to the whole library.
+        let lost = {
+            let mut dropped = lock_lost(&dropped);
+            let unknown = std::mem::take(&mut dropped.unknown);
+            let paths = std::mem::take(&mut dropped.paths);
+            let moved = std::mem::take(&mut dropped.structural);
+            if !unknown && !paths.is_empty() {
+                log::info!("[live] rechecking {} dropped event paths", paths.len());
+                events.extend(paths);
+                structural.extend(moved);
+                flush_at.get_or_insert(now);
+            }
+            unknown
+        };
         // Re-index newly assigned peers without waiting for the five-minute audit.
         // This also picks up assignments made by the standalone CLI.
         let mut changed = false;
@@ -966,6 +1019,37 @@ mod tests {
             },
             rx,
         )
+    }
+
+    #[test]
+    fn dropped_events_stay_scoped_until_the_cap() {
+        use notify::event::{CreateKind, DataChange};
+        let mut lost = Lost::default();
+        let edit = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+            .add_path(PathBuf::from("/skills/a/SKILL.md"));
+        let created =
+            Event::new(EventKind::Create(CreateKind::Folder)).add_path(PathBuf::from("/skills/b"));
+        lost.record(&edit);
+        lost.record(&created);
+        assert!(!lost.unknown);
+        assert_eq!(lost.paths.len(), 2);
+        assert_eq!(
+            lost.structural,
+            BTreeSet::from([PathBuf::from("/skills/b")])
+        );
+
+        let mut flood = Event::new(EventKind::Modify(ModifyKind::Any));
+        for i in 0..LOST_PATHS {
+            flood = flood.add_path(PathBuf::from(format!("/skills/c/{i}")));
+        }
+        lost.record(&flood);
+        assert!(lost.unknown);
+        assert!(lost.paths.is_empty() && lost.structural.is_empty());
+        lost.record(&edit);
+        assert!(
+            lost.paths.is_empty(),
+            "once unknown, stays unknown until taken"
+        );
     }
 
     #[test]
