@@ -397,11 +397,11 @@ fn is_structural(kind: &EventKind) -> bool {
     )
 }
 
-/// Recursively watched roots that were themselves created, removed or renamed.
-/// Their watch handle may now point at a deleted or moved directory.
-fn replaced_roots(structural: &BTreeSet<PathBuf>, watching: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
+/// Recursive roots that were themselves created, removed or renamed. Their
+/// watch handle may point at a deleted or moved directory, or be missing.
+fn replaced_roots(structural: &BTreeSet<PathBuf>, roots: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
     let changed: BTreeSet<String> = structural.iter().map(|p| key(p)).collect();
-    watching
+    roots
         .iter()
         .filter(|root| changed.contains(&key(root)))
         .cloned()
@@ -811,7 +811,10 @@ fn run<R: tauri::Runtime>(
         }
         if flush {
             flush_at = None;
-            let replaced = replaced_roots(&std::mem::take(&mut structural), &watching);
+            // Match against the intended roots, not the live watches: a root
+            // deleted earlier is no longer watched and must re-attach once the
+            // parent anchor reports it was recreated.
+            let replaced = replaced_roots(&std::mem::take(&mut structural), &index.roots);
             if let Some(ref mut w) = watcher {
                 for root in replaced {
                     let _ = w.unwatch(&root);
@@ -1140,10 +1143,10 @@ mod tests {
     #[test]
     fn only_structural_changes_of_a_watched_root_trigger_rewatch() {
         let root = PathBuf::from("/skills/demo");
-        let watching = BTreeSet::from([root.clone(), PathBuf::from("/skills/other")]);
+        let roots = BTreeSet::from([root.clone(), PathBuf::from("/skills/other")]);
         let structural = BTreeSet::from([root.clone(), PathBuf::from("/skills/demo/SKILL.md")]);
-        assert_eq!(replaced_roots(&structural, &watching), vec![root]);
-        assert!(replaced_roots(&BTreeSet::new(), &watching).is_empty());
+        assert_eq!(replaced_roots(&structural, &roots), vec![root]);
+        assert!(replaced_roots(&BTreeSet::new(), &roots).is_empty());
     }
 
     #[test]
