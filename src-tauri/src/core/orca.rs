@@ -91,26 +91,52 @@ fn legacy_candidates() -> Set<String> {
     .collect()
 }
 
+const SKILL_PARENTS: &[&str] = &["", ".opencode", ".agents", ".claude"];
+
+pub(crate) fn watch_bot_roots(home: &Path) -> Vec<PathBuf> {
+    let orca = home.join(".orca");
+    let base = orca.join("bots");
+    if plain(&orca, true).is_err() || plain(&base, true).is_err() {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    if let Ok(entries) = fs::read_dir(base) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !entry.file_name().to_str().is_some_and(bot_folder) || plain(&dir, true).is_err() {
+                continue;
+            }
+            for part in SKILL_PARENTS {
+                let parent = dir.join(part);
+                let root = parent.join("skills");
+                let safe = |p: &Path| {
+                    matches!(safe_fs::path_entry_exists(p), Ok(false)) || plain(p, true).is_ok()
+                };
+                if safe(&parent) && safe(&root) {
+                    paths.push(root);
+                }
+            }
+        }
+    }
+    paths
+}
+
 fn inspect_bot(dir: PathBuf, folder: String) -> Result<(String, Bot)> {
     let identity = identify(&dir)?;
     let key = bot_key(&identity.id, &folder);
     let root = dir.join("skills");
     let mut local = Map::new();
-    for parent in [
-        &dir,
-        &dir.join(".opencode"),
-        &dir.join(".agents"),
-        &dir.join(".claude"),
-    ] {
-        if !safe_fs::path_entry_exists(parent)? {
+    for part in SKILL_PARENTS {
+        let parent = dir.join(part);
+        if !safe_fs::path_entry_exists(&parent)? {
             continue;
         }
-        plain(parent, true)?;
+        plain(&parent, true)?;
         let path = parent.join("skills");
         if !safe_fs::path_entry_exists(&path)? {
             continue;
         }
-        if path != root && fs::canonicalize(&path)? == fs::canonicalize(&root)? {
+        if path != root && plain(&path, true).is_err() {
             continue;
         }
         plain(&path, true)?;
@@ -236,8 +262,18 @@ fn check_bot(bot: &Bot) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn verify_root(root: &Path, key: &str, policy: &Policy) -> Result<()> {
-    let dir = root.parent().context("Bot folder missing")?;
+/// Return true for an engine-specific root, which requires an adoption receipt.
+pub(super) fn verify_root(root: &Path, key: &str, policy: &Policy) -> Result<bool> {
+    let parent = root.parent().context("Bot folder missing")?;
+    let dir = if parent
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| SKILL_PARENTS.contains(&s))
+    {
+        parent.parent().context("Bot folder missing")?
+    } else {
+        parent
+    };
     let folder = dir
         .file_name()
         .and_then(|n| n.to_str())
@@ -246,10 +282,11 @@ pub(super) fn verify_root(root: &Path, key: &str, policy: &Policy) -> Result<()>
     #[cfg(not(test))]
     ensure!(Some(home) == dirs::home_dir().as_deref(), "Unexpected home");
     ensure!(
-        root == home.join(".orca/bots").join(folder).join("skills"),
+        dir == home.join(".orca/bots").join(folder) && root == parent.join("skills"),
         "Unexpected Bot path"
     );
     let current = identify(dir)?;
+    plain(parent, true)?;
     ensure!(bot_folder(folder), "Unexpected Bot folder");
     let mut engines = legacy_candidates();
     engines.insert(current.agent);
@@ -267,5 +304,6 @@ pub(super) fn verify_root(root: &Path, key: &str, policy: &Policy) -> Result<()>
     }
     let (expected, _) = resolve_binding(&current.id, folder, policy, &engines)?;
     ensure!(expected == key, "Bot identity changed");
-    plain(root, true)
+    plain(root, true)?;
+    Ok(parent != dir)
 }

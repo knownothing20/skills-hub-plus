@@ -2030,7 +2030,7 @@ impl InstanceRule {
     ///
     /// 目录枚举目前只在 Windows 上实现，其它平台显式放行 dead_code。
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    fn is_instance_dir(name: &str) -> bool {
+    pub(super) fn is_instance_dir(name: &str) -> bool {
         if name.eq_ignore_ascii_case("Default") {
             return true;
         }
@@ -2137,7 +2137,7 @@ pub fn instance_accepts_sync(account: &AccountIdentity) -> bool {
 /// 目录枚举本身只在 Windows 上实现（见 `discover_root_instances`），其它平台
 /// 不会调用它，显式放行 dead_code，否则 CI 的 `clippy -D warnings` 会失败。
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn read_account_identity(
+pub(super) fn read_account_identity(
     base: &Path,
     label: &str,
     profile_names: &HashMap<String, String>,

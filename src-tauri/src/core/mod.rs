@@ -12,6 +12,8 @@ pub mod github_search;
 pub(crate) mod index_file;
 pub mod installer;
 pub mod library_health;
+pub(crate) mod local_adoption;
+pub mod local_inventory;
 pub mod migration;
 pub mod mirror_check;
 pub mod network_proxy;

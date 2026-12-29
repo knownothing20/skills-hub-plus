@@ -1478,6 +1478,14 @@ fn update_managed_skill_from_source_inner<R: tauri::Runtime>(
             Err(err) => return fail_hidden_staging(&central_parent, &staging_dir, err),
         }
     } else if record.source_type == "local" {
+        // Adopted originals are permission-bound peers, not unguarded update
+        // sources. Only peer sync rechecks the account or Bot before use.
+        if store
+            .get_setting(&format!("local_adopted:{skill_id}"))?
+            .is_some()
+        {
+            anyhow::bail!("NO_EXTERNAL_SOURCE|Use peer sync for an adopted local Skill");
+        }
         let source = record
             .source_ref
             .as_deref()
@@ -2326,6 +2334,12 @@ pub(crate) fn parse_skill_md(path: &Path) -> Option<(String, Option<String>)> {
 
 fn parse_skill_md_with_reason(path: &Path) -> Result<(String, Option<String>), &'static str> {
     let text = std::fs::read_to_string(path).map_err(|_| "read_failed")?;
+    parse_skill_frontmatter(&text)
+}
+
+pub(super) fn parse_skill_frontmatter(
+    text: &str,
+) -> Result<(String, Option<String>), &'static str> {
     let lines: Vec<&str> = text.lines().collect();
     if lines.first().map(|v| v.trim()) != Some("---") {
         return Err("invalid_frontmatter");

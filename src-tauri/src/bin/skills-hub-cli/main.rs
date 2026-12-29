@@ -40,6 +40,7 @@ fn usage() -> &'static str {
   skills-hub-cli discover                只读列出母库待登记目录
   skills-hub-cli register <精确目录名> [--dry-run]
   skills-hub-cli distribute <精确目录名> --tool <ID> [--instance <标签> --user-id <账号ID>] [--dry-run]
+  skills-hub-cli local-inventory         只读列出普通软件、账号和 Bot 中未托管的本地技能（JSON）
   skills-hub-cli status                  全库差异一览（A 为最新，母库也参与比较）
   skills-hub-cli bot-configure           从标准输入读取带 revision 的单次 Bot 配置 JSON
   skills-hub-cli bot-sync                按当前分配核对和补齐 Bot 副本
@@ -101,6 +102,16 @@ fn run(args: &[String]) -> anyhow::Result<ExitCode> {
         println!("{}", usage());
         return Ok(ExitCode::SUCCESS);
     };
+    if command == "local-inventory" {
+        anyhow::ensure!(
+            rest.len() == 1 && central_override.is_none(),
+            "local-inventory does not accept a path or name"
+        );
+        let store = SkillStore::read_only(paths::resolve_db(db_override)?);
+        let entries = app_lib::core::local_inventory::list(&store)?;
+        println!("{}", serde_json::to_string(&entries)?);
+        return Ok(ExitCode::SUCCESS);
+    }
     if matches!(command.as_str(), "bot-configure" | "bot-sync") {
         anyhow::ensure!(
             !dry_run && rest.len() == 1,

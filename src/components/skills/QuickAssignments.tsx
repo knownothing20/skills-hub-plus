@@ -5,7 +5,9 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { QuickContext, type QuickTargets } from '../../hooks/useQuickTargets'
 import { assignmentCoverage, cellFor, groupsFor, softwareIconKey, type Group, type Member } from './quickRules'
-import type { ManagedSkill } from './types'
+import type { LocalSkill, ManagedSkill } from './types'
+import type { LocalInventory } from '../../hooks/useLocalInventory'
+import { localForGroup } from './localRules'
 import ToolIcon from './ToolIcon'
 import SkillIcon from './SkillIcon'
 import FolderTargets from './FolderTargets'
@@ -141,12 +143,68 @@ export function AppAssignments({ skill, group, children, onContextMenu }: {
   </>
 }
 
+export function InventoryStatus({ inventory }: { inventory: LocalInventory }) {
+  const { t } = useTranslation()
+  if (inventory.error) return <p className="orca-warning" role="alert">
+    {t('inventory.readFailed', { reason: inventory.error })}{' '}
+    <button type="button" onClick={inventory.refresh} disabled={inventory.reading}>{t('bots.refresh')}</button>
+  </p>
+  return inventory.reading ? <p role="status">{t('inventory.reading')}</p> : null
+}
+
+export function LocalSkillRow({ skill, inventory, disabled, onAdopted }: {
+  skill: LocalSkill; inventory: LocalInventory; disabled?: boolean; onAdopted?: () => void
+}) {
+  const { t } = useTranslation()
+  // Keep the source reviewed by the user. A refreshed account must require a new confirmation.
+  const [reviewed, setReviewed] = useState<LocalSkill | null>(null)
+  const source = [skill.app, t('inventory.' + skill.kind), skill.owner].filter(Boolean).join(' · ')
+  const readOnly = skill.conflict ? 'inventory.conflict'
+    : skill.kind === 'account' && !skill.identity ? 'inventory.unverified' : ''
+  const blocked = disabled || inventory.reading || inventory.writing || Boolean(inventory.error)
+  const close = () => setReviewed(null)
+  return <article className="local-skill">
+    <div className="local-identity">
+      <SkillIcon name={skill.name}/>
+      <div>
+        <strong title={skill.name}>{skill.name}</strong>
+        {skill.version && <small>v{skill.version}</small>}
+        {skill.description && <p title={skill.description}>{skill.description}</p>}
+      </div>
+    </div>
+    <div className="local-origin">
+      <span title={source}>{source}</span>
+      <code title={skill.path}>{skill.path}</code>
+    </div>
+    <div className="local-action">
+      <span>{t('inventory.local')}</span>
+      {readOnly ? <span className="orca-warning">{t(readOnly)}</span> :
+        <button type="button" className="btn btn-secondary" disabled={blocked} onClick={() => setReviewed(skill)}>
+          {t('inventory.adopt')}
+        </button>}
+    </div>
+    {reviewed && !readOnly && <Popup title={t('inventory.adopt')} close={close}>
+      <p>{t('inventory.confirm', { name: skill.name, source })}</p>
+      <code>{skill.path}</code>
+      {reviewed !== skill && <p role="alert">{t('inventory.changed')}</p>}
+      <footer>
+        <button type="button" onClick={close}>{t('quick.cancel')}</button>
+        <button type="button" className="local-confirm" disabled={blocked || reviewed !== skill} onClick={async () => {
+          close()
+          if (await inventory.adopt(reviewed)) onAdopted?.()
+        }}>{t('inventory.adopt')}</button>
+      </footer>
+    </Popup>}
+  </article>
+}
+
 type BoardProps = {
   kind: Member['kind']; targets: QuickTargets; skills: ManagedSkill[]; initialTool: string
+  inventory: LocalInventory
   detailed: () => void
 }
 
-export function AssignmentBoard({ kind, targets, skills, initialTool, detailed }: BoardProps) {
+export function AssignmentBoard({ kind, targets, skills, initialTool, detailed, inventory }: BoardProps) {
   const { t } = useTranslation()
   const [query, setQuery] = useState('')
   const [provider, setProvider] = useState<string>()
@@ -158,6 +216,7 @@ export function AssignmentBoard({ kind, targets, skills, initialTool, detailed }
     ?? groups[0]
   const error = bot ? targets.botError : targets.accountError
   const filtered = skills.filter(s => s.name.toLowerCase().includes(query.trim().toLowerCase()))
+  const local = localForGroup(inventory.items, selected, query)
   const members = selected?.members ?? []
   const Glyph = bot ? Bot : Users
   const busy = targets.reading || targets.writing
@@ -168,7 +227,10 @@ export function AssignmentBoard({ kind, targets, skills, initialTool, detailed }
         <p>{t(bot ? 'quick.botsHint' : 'quick.accountsHint')}</p>
       </div>
       <button type="button" disabled={targets.writing} onClick={detailed}>{t('quick.detail')}</button>
-      <button type="button" disabled={busy} onClick={targets.refresh}><RefreshCw size={14}/>{t('bots.refresh')}</button>
+      <button type="button" disabled={busy || inventory.writing} onClick={() => {
+        void targets.refresh()
+        void inventory.refresh()
+      }}><RefreshCw size={14}/>{t('bots.refresh')}</button>
     </header>
     <div className="quick-bar">
       <div className="quick-providers">
@@ -179,15 +241,21 @@ export function AssignmentBoard({ kind, targets, skills, initialTool, detailed }
           <b>{group.members.length}</b>
         </button>)}
       </div>
-      <FolderTargets t={t} kind={kind} disabled={busy} onChanged={id => { setAdded(id); setQuery(''); void targets.refresh() }}/>
+      <FolderTargets t={t} kind={kind} disabled={busy || inventory.writing} onChanged={id => {
+        setAdded(id); setQuery(''); void targets.refresh(); void inventory.refresh()
+      }}/>
       <label className="quick-search"><Search size={15}/><input type="search" aria-label={t('bots.search')}
         placeholder={t('bots.search')} value={query} onChange={e => setQuery(e.target.value)} /></label>
     </div>
     {error && <p className="orca-warning" role="alert">{t(bot ? 'bots.failed' : 'accounts.failed')}</p>}
+    <InventoryStatus inventory={inventory}/>
     {bot && targets.bots && (targets.bots.offline + targets.bots.skipped > 0) &&
       <p className="orca-warning">{t('quick.offline', { count: targets.bots.offline + targets.bots.skipped })}</p>}
     {!selected ? <p>{t(busy ? 'accounts.working' : bot ? 'bots.empty' : 'accounts.empty')}</p> :
       <div key={selected.id} className="quick-scroll" tabIndex={0}>
+        {local.length > 0 && <div className="quick-local">
+          {local.map(skill => <LocalSkillRow key={skill.path} skill={skill} inventory={inventory} disabled={busy || error}/>)}
+        </div>}
         <table aria-label={selected.provider}>
           <thead><tr><th scope="col">{t('quick.skills', { count: filtered.length })}</th>
             {members.map(member => <th scope="col" key={member.id} title={member.name + ' · ' + member.detail}>
@@ -203,7 +271,7 @@ export function AssignmentBoard({ kind, targets, skills, initialTool, detailed }
             {members.map(member => <td key={member.id}><Action member={member} skill={skill} targets={targets}/></td>)}
           </tr>)}</tbody>
         </table>
-        {!filtered.length && <p>{t('bots.noMatch')}</p>}
+        {!filtered.length && !local.length && !inventory.reading && <p>{t('bots.noMatch')}</p>}
       </div>}
   </section>
 }

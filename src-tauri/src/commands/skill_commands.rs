@@ -403,9 +403,12 @@ pub async fn set_skill_enabled(
                 .ok_or_else(|| anyhow::anyhow!("skill not found"))?;
             validate_skill_name(&skill.name)?;
             let targets = store.list_skill_targets(&skillId)?;
+            let original = store.get_setting(&format!("local_adopted:{skillId}"))?;
             let active_targets: Vec<_> = targets
                 .iter()
-                .filter(|target| target.status != "disabled")
+                .filter(|target| {
+                    target.status != "disabled" && original.as_deref() != Some(&target.id)
+                })
                 .collect();
             for target in &active_targets {
                 validated_managed_target(&store, target, &skill.name)?;
@@ -512,7 +515,11 @@ pub async fn delete_managed_skill(
 
         // Validate every target before moving anything. This prevents a corrupt
         // database row from turning a delete into an arbitrary filesystem move.
-        let targets = store.list_skill_targets(&skillId)?;
+        let mut targets = store.list_skill_targets(&skillId)?;
+        if let Some(original) = store.get_setting(&format!("local_adopted:{skillId}"))? {
+            // Removing management must never recycle the user's original.
+            targets.retain(|target| target.id != original);
+        }
         for target in &targets {
             validated_managed_target(&store, target, &skill.name)?;
         }

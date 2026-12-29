@@ -2,6 +2,7 @@
 #[path = "distribution.rs"]
 mod distribution;
 pub use distribution::distribute;
+pub(crate) use distribution::safe_content;
 
 use super::common::{format_anyhow_error, now_ms, runtime_tool_by_key};
 use super::sync_commands::{move_owned_enable_target_to_trash, stage_enable_copy};
@@ -54,7 +55,7 @@ fn verify_account(row: &SkillRootInstance, user_id: &str) -> Result<()> {
     Ok(())
 }
 
-fn resolve_account(
+pub(crate) fn resolve_account(
     store: &SkillStore,
     tool: &str,
     label: &str,
@@ -95,7 +96,7 @@ fn resolve_account(
 
 // The binding belongs to the target id. A later, unrelated installation in
 // the same profile must not inherit the previous account's permission.
-fn binding(id: &str) -> String {
+pub(crate) fn binding(id: &str) -> String {
     format!("account_user_v1:{id}")
 }
 
@@ -282,7 +283,7 @@ fn apply(
 
 /// Publish without replacement, then commit the binding. On failure only
 /// the directory whose identity was captured by the staging code may roll back.
-fn publish_copy(
+pub(crate) fn publish_copy(
     guard: &PeerSyncGuard,
     source: &Path,
     root: &Path,

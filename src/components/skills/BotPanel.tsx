@@ -5,12 +5,15 @@ import type { TFunction } from 'i18next'
 import { invokeTauri } from '../../hooks/useTauriInvoke'
 import type { BotOverview, BotRules } from './types'
 import { assigned, modeFor, setMode, type Mode } from './botRules'
+import type { LocalInventory } from '../../hooks/useLocalInventory'
+import { InventoryStatus, LocalSkillRow } from './QuickAssignments'
+import { matchesLocal } from './localRules'
 
 const emptyRules: BotRules = { follow: false, include: [], exclude: [] }
 
-export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSelectedKey, onImportLocal }: {
+export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSelectedKey, inventory }: {
   onQuick?: () => void
-  onImportLocal: (path: string) => void
+  inventory: LocalInventory
   selectedKey: string
   setSelectedKey: (value: string) => void
   data: BotOverview
@@ -29,6 +32,8 @@ export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSele
   const dirty = JSON.stringify(rules) !== JSON.stringify(saved)
   const filter = query.trim().toLowerCase()
   const visible = data.skills.filter(s => s.name.toLowerCase().includes(filter))
+  const local = inventory.items.filter(s => s.kind === 'bot' && bot && s.key === bot.key &&
+    s.tool === bot.provider && matchesLocal(s, query))
   const issues = data.bots.reduce((n, b) => n + Object.values(b.states).filter(s => s !== 'synced').length, 0)
   const affected = data.bots.filter(b => (!bot || b.key === key) && data.skills.some(s =>
     assigned(b.rules, data.shared, s.id) !== assigned(bot ? rules : b.rules, bot ? data.shared : rules.include, s.id)
@@ -54,8 +59,8 @@ export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSele
 
   return <fieldset className="orca-editor" disabled={busy}>
     {onQuick && <button type="button" className="quick-return" onClick={onQuick} disabled={dirty}>{t('quick.back')}</button>}
-    <FolderTargets kind="bot" disabled={busy || dirty} t={t} onChanged={id => {
-      setSelectedKey(id); submit('bot_overview')
+    <FolderTargets kind="bot" disabled={busy || dirty || inventory.writing} t={t} onChanged={id => {
+      setSelectedKey(id); submit('bot_overview'); void inventory.refresh()
     }}/>
     <div className="assignment-grid" onChange={() => setConfirmDrop(false)}>
     <nav className="assignment-targets" aria-label={t('bots.target')}>
@@ -82,7 +87,9 @@ export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSele
     <div className="orca-toolbar">
       <input type="search" placeholder={t('bots.search')} aria-label={t('bots.search')} value={query}
         onChange={e => setQuery(e.target.value)} />
-      <button type="button" disabled={dirty} onClick={() => submit('bot_overview')}>{t('bots.refresh')}</button>
+      <button type="button" disabled={dirty} onClick={() => {
+        submit('bot_overview'); void inventory.refresh()
+      }}>{t('bots.refresh')}</button>
       <button type="button" disabled={dirty} onClick={() => submit('bot_sync')}><RefreshCw size={14} />{t('bots.retry')}</button>
     </div>
     {!data.bots.length && <p>{t('bots.empty')}</p>}
@@ -92,15 +99,7 @@ export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSele
     {bot ? <>
       <label className="orca-follow"><input type="checkbox" checked={rules.follow}
         onChange={e => setDraft({ ...rules, follow: e.target.checked })} />{t('bots.follow')}</label>
-      {Object.keys(bot.local).length > 0 && <div className="orca-toolbar">
-        <p>{t('bots.local')}</p>
-        {Object.entries(bot.local).map(([label, path]) =>
-          data.skills.some(s => label.split('/').at(-1) === s.name) || label.startsWith('hub-')
-            ? <span key={label} title={path}>{label}</span>
-            : <button key={label} type="button" title={path} disabled={dirty} onClick={() => onImportLocal(path)}>
-              {t('bots.importLocal')} · {label}
-            </button>)}
-      </div>}
+      <InventoryStatus inventory={inventory}/>
       {Object.entries(bot.states).filter(([id]) => !current(id)).map(([id,state]) =>
         <p className="orca-warning" key={id}>{id} · {t('bots.' + state)}</p>)}
     </> : <>
@@ -113,6 +112,8 @@ export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSele
       </label>)}
     </>}
     <div className="orca-list">
+      {local.map(skill => <LocalSkillRow key={skill.path} skill={skill} inventory={inventory}
+        disabled={dirty || busy} onAdopted={() => submit('bot_overview')}/>)}
       {visible.map(skill => {
         const { id, name } = skill
         const ready = bot ? (bot.native || bot.manual ? skill.folder_ready : skill.ready) : skill.ready || skill.folder_ready
@@ -135,7 +136,7 @@ export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSele
             onChange={e => setDraft(setMode(rules, id, e.target.checked ? 'include' : 'inherit'))} />}
         </div>
       })}
-      {!visible.length && <p>{t('bots.noMatch')}</p>}
+      {!visible.length && !local.length && <p>{t('bots.noMatch')}</p>}
     </div>
     <div className="orca-footer">
       <span>{dirty ? t('bots.preview', { count: affected }) : t(bot?.native === false ? 'bots.legacy' : 'bots.note')}</span>
@@ -147,7 +148,9 @@ export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSele
   </fieldset>
 }
 
-export default function BotPanel({ onQuick, t, onImportLocal, onCount }: { onQuick: () => void; onCount: (count: number) => void; t: TFunction; onImportLocal: (path: string) => void }) {
+export default function BotPanel({ onQuick, t, inventory, onCount }: {
+  onQuick: () => void; onCount: (count: number) => void; t: TFunction; inventory: LocalInventory
+}) {
   const [data, setData] = useState<BotOverview | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -187,7 +190,8 @@ export default function BotPanel({ onQuick, t, onImportLocal, onCount }: { onQui
       <strong>{data && t('bots.total', { count: data.bots.length })}</strong>
     </header>
     {busy || message ? <p role="status" className={error ? 'orca-warning' : ''}>{busy ? t('bots.working') : t(message)}</p> : null}
-    {data ? <BotEditor onQuick={onQuick} key={generation} selectedKey={selectedKey} setSelectedKey={setSelectedKey} onImportLocal={onImportLocal} data={data} busy={busy} submit={submit} t={t} />
+    {data ? <BotEditor onQuick={onQuick} key={generation} selectedKey={selectedKey} setSelectedKey={setSelectedKey}
+      inventory={inventory} data={data} busy={busy || inventory.writing} submit={submit} t={t} />
       : <button type="button" disabled={busy || !error} onClick={() => submit('bot_overview')}>{t(error ? 'bots.refresh' : 'bots.working')}</button>}
   </section>
 }

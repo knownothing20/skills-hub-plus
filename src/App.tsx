@@ -7,6 +7,8 @@ import {
 } from 'react'
 import { AssignmentBoard } from './components/skills/QuickAssignments'
 import { QuickContext, useQuickTargets } from './hooks/useQuickTargets'
+import { useLocalInventory } from './hooks/useLocalInventory'
+import { filterLocal } from './components/skills/localRules'
 import BotPanel from './components/skills/BotPanel'
 import AccountsPanel from './components/skills/AccountsPanel'
 import { accountRows } from './components/skills/accountRules'
@@ -189,6 +191,9 @@ function App() {
     }
   }, [invokeTauri])
 
+  const inventory = useLocalInventory(loadManagedSkills)
+  const refreshInventory = inventory.refresh
+
   // 用原件刷新母库镜像
   const handleRefreshMirror = useCallback(
     async (skillId: string) => {
@@ -206,9 +211,9 @@ function App() {
 
   // An explicit user refresh bypasses the display cache.
   const refreshAll = useCallback(async () => {
-    await Promise.all([loadManagedSkills(), refreshDeferred()])
+    await Promise.all([loadManagedSkills(), refreshDeferred(), refreshInventory()])
     forceOverview()
-  }, [loadManagedSkills, refreshDeferred, forceOverview])
+  }, [loadManagedSkills, refreshDeferred, refreshInventory, forceOverview])
 
   // 全库「以最新为准」同步：后端 reconcile_all 会比对每个技能的基线，
   // 采纳唯一偏离的那一份，再铺给母库与其余副本。母库在这里没有特权。
@@ -718,7 +723,9 @@ function App() {
     handleSaveDiscoveryScanSettings,
   } = useDiscoveryScan({
     onError: setError,
-    onPlanReload: reloadPlanQuietly,
+    onPlanReload: async () => {
+      await Promise.all([reloadPlanQuietly(), refreshInventory()])
+    },
   })
 
 
@@ -819,8 +826,12 @@ function App() {
     ],
   )
 
+  const visibleLocal = useMemo(() => filterLocal(inventory.items, {
+    searchQuery, scopeFilter, toolFilter, selectedTagIds, includeUntagged, onlyProblemFilter,
+  }), [inventory.items, searchQuery, scopeFilter, toolFilter, selectedTagIds, includeUntagged, onlyProblemFilter])
+
   const toolOptionsWithCounts = useMemo(() => {
-    return installedTools.map((tool) => {
+    const options = installedTools.map((tool) => {
       const count = managedSkills.filter(
         (skill) => getToolSyncState(skill, tool.id, getSkillScope(skill)) === 'synced',
       ).length
@@ -831,7 +842,20 @@ function App() {
         count,
       }
     })
-  }, [installedTools, managedSkills, getSkillScope])
+    for (const skill of inventory.items) {
+      const option = options.find(tool => tool.id === skill.tool)
+      if (option) option.count++
+      else options.push({ id: skill.tool, label: skill.app, avatar: undefined, count: 1 })
+    }
+    return options
+  }, [installedTools, managedSkills, getSkillScope, inventory.items])
+
+  useEffect(() => {
+    if (toolFilter !== 'all' && !inventory.reading && !inventory.error &&
+      !toolOptionsWithCounts.some(tool => tool.id === toolFilter && tool.count > 0)) {
+      setToolFilter('all')
+    }
+  }, [toolFilter, toolOptionsWithCounts, inventory.reading, inventory.error, setToolFilter])
 
   const {
     bulkMode,
@@ -1407,7 +1431,7 @@ function App() {
               selectedTagIds={selectedTagIds}
               includeUntagged={includeUntagged}
               untaggedCount={untaggedCount}
-              totalCount={visibleSkills.length}
+              totalCount={visibleSkills.length + visibleLocal.length}
               bulkMode={bulkMode}
               bulkSelectedCount={bulkSelectedIds.length}
               viewMode={skillViewMode}
@@ -1430,6 +1454,10 @@ function App() {
               onRefreshMirror={handleRefreshMirror}
               plan={candidates ?? plan}
               visibleSkills={visibleSkills}
+              visibleLocal={visibleLocal}
+              inventory={inventory}
+              sortBy={sortBy}
+              problemSkillNames={problemSkillNames}
               installedTools={installedTools}
               loading={loading}
               bulkMode={bulkMode}
@@ -1604,13 +1632,11 @@ function App() {
                 />
               ) : (managementTab === 'bots' || managementTab === 'accounts') && !detailed ? (
                 <AssignmentBoard key={managementTab} kind={managementTab === 'bots' ? 'bot' : 'account'}
+                  inventory={inventory}
                   targets={quick} initialTool={accountTool} detailed={() => setDetailed(true)}
                   skills={managedSkills.filter(skill => getSkillScope(skill) === 'global')} />
               ) : managementTab === 'bots' ? (
-                <BotPanel onQuick={() => setDetailed(false)} t={t} onCount={setBotCount} onImportLocal={path => {
-                  handleOpenAdd('local')
-                  setLocalPath(path)
-                }} />
+                <BotPanel onQuick={() => setDetailed(false)} t={t} onCount={setBotCount} inventory={inventory} />
               ) : managementTab === 'accounts' ? (
                 <AccountsPanel onQuick={() => setDetailed(false)} t={t} skills={managedSkills} initialSearch={accountSearch} initialTool={accountTool}
                   onCount={setAccountCount} onRefresh={loadManagedSkills} />
@@ -1620,7 +1646,11 @@ function App() {
                   onManage={(tab, tool) => handleManagementTabChange(tab, '', tool)}
                   toolStatus={toolStatus}
                   toolConfig={toolConfig}
-                  onToolConfigChange={handleToolConfigChange}
+                  onToolConfigChange={async config => {
+                    const saved = await handleToolConfigChange(config)
+                    await refreshInventory()
+                    return saved
+                  }}
                   t={t}
                 />
               )}

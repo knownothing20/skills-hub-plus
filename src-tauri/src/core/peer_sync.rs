@@ -254,9 +254,7 @@ pub fn scan_peers(store: &SkillStore, skill: &SkillRecord) -> Result<Vec<PeerSta
 
     for target in &targets {
         let path = PathBuf::from(&target.target_path);
-        if target.tool == super::bot_sync::TOOL
-            && super::bot_sync::verify_target(store, target).is_err()
-        {
+        if crate::commands::verify_bound_target(store, target).is_err() {
             continue;
         }
         let snap = snapshot(&path);
@@ -618,16 +616,13 @@ fn reconcile_with_copy(
             source: src_path.clone(),
             verified: BTreeMap::new(),
         });
-    let recheck_bot = |path: &Path| -> Result<()> {
-        if let Some(t) = targets
-            .iter()
-            .find(|t| t.tool == super::bot_sync::TOOL && Path::new(&t.target_path) == path)
-        {
-            super::bot_sync::verify_target(store, t)?;
+    let recheck_binding = |path: &Path| -> Result<()> {
+        if let Some(t) = targets.iter().find(|t| Path::new(&t.target_path) == path) {
+            crate::commands::verify_bound_target(store, t)?;
         }
         Ok(())
     };
-    recheck_bot(src_path)?;
+    recheck_binding(src_path)?;
     // Freeze one verified generation before touching any live directory.
     // A save during copying must not produce a mix of two source revisions.
     let mut updated = Vec::new();
@@ -645,12 +640,12 @@ fn reconcile_with_copy(
             if snap == src_snap {
                 continue;
             }
+            recheck_binding(src_path)?;
+            recheck_binding(path)?;
             anyhow::ensure!(
                 checked_snapshot(path)? == *snap && checked_snapshot(src_path)? == *src_snap,
                 "peer changed during sync: {label}"
             );
-            recheck_bot(src_path)?;
-            recheck_bot(path)?;
             copy(dir.path(), path)?;
             anyhow::ensure!(
                 checked_snapshot(path)? == *src_snap,
@@ -662,6 +657,7 @@ fn reconcile_with_copy(
         }
     }
     for (label, path, _) in &peers {
+        recheck_binding(path)?;
         anyhow::ensure!(
             checked_snapshot(path)? == *src_snap,
             "peer changed before baseline commit: {label}"

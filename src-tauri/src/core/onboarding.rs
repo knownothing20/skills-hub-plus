@@ -261,7 +261,7 @@ pub fn save_discovery_scan_config(
     Ok(config)
 }
 
-fn load_discovery_scan_config(store: &SkillStore) -> Result<DiscoveryScanConfig> {
+pub(super) fn load_discovery_scan_config(store: &SkillStore) -> Result<DiscoveryScanConfig> {
     let raw = store.get_setting(DISCOVERY_SCAN_CONFIG_SETTING)?;
     Ok(raw
         .as_deref()
@@ -383,7 +383,7 @@ pub fn remove_ignored_skill(store: &SkillStore, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn tool_scan_source_key(relative_skills_dir: &str) -> String {
+pub(super) fn tool_scan_source_key(relative_skills_dir: &str) -> String {
     format!(
         "tool_dir:{}",
         relative_skills_dir.replace(std::path::MAIN_SEPARATOR, "/")

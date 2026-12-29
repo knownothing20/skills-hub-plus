@@ -567,6 +567,8 @@ pub fn run() {
             commands::trigger_auto_update_task_now_cmd,
             commands::get_onboarding_plan,
             commands::get_local_candidates,
+            commands::get_local_inventory,
+            commands::adopt_local_skill,
             commands::get_discovery_scan_settings,
             commands::set_discovery_scan_config,
             commands::get_ignored_tools,

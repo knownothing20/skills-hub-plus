@@ -4,7 +4,7 @@ use crate::commands::common::runtime_tools_sharing_dir;
 use crate::core::{bot_sync, content_hash, installer, peer_sync};
 use std::{collections::BTreeMap, path::PathBuf};
 
-fn safe_content(source: &Path) -> Result<BTreeMap<String, (String, i64)>> {
+pub(crate) fn safe_content(source: &Path) -> Result<BTreeMap<String, (String, i64)>> {
     installer::validate_real_skill_tree(source)?;
     let rules = content_hash::load_ignore_patterns(source);
     let private: Vec<String> = bot_sync::PRIVATE.lines().map(str::to_owned).collect();

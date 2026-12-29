@@ -2847,6 +2847,66 @@
 .quick-choice > small { max-width: 40%; }
 .skills-table .skill-tool-avatars { flex-wrap: wrap; row-gap: 5px; }
 .skills-table.list-view { container-type: inline-size; }
+.inventory-count {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.local-skill {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  font-size: 13px;
+}
+.local-identity, .local-action { display: flex; align-items: center; gap: 10px; }
+.local-identity > div, .local-origin { min-width: 0; }
+.local-identity strong, .local-identity p, .local-origin span, .local-origin code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.local-identity strong { font-size: 14px; }
+.local-identity small, .local-identity p, .local-origin code, .local-action > span:first-child {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.local-origin code, .quick-dialog code { font-family: var(--font-mono); }
+.local-action { justify-content: space-between; flex-wrap: wrap; }
+.local-action button:disabled { opacity: .6; cursor: not-allowed; }
+.quick-dialog button.local-confirm:not(:disabled) {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary);
+  color: var(--accent-primary-fg);
+}
+.quick-dialog button.local-confirm:hover:not(:disabled) { background: var(--accent-primary-hover); }
+.cards-view .local-skill {
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 154px;
+  align-content: space-between;
+}
+.quick-scroll .local-skill, .orca-list .local-skill {
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+}
+.quick-local {
+  max-height: min(35vh, 240px);
+  overflow-y: auto;
+  border-bottom: 1px solid var(--border-subtle);
+}
+@container (max-width: 680px) {
+  .list-view .local-skill { grid-template-columns: minmax(0, 1fr) auto; }
+  .list-view .local-origin { grid-column: 1 / -1; grid-row: 2; }
+}
+@media (max-width: 940px) {
+  .quick-scroll .local-skill, .orca-list .local-skill { grid-template-columns: minmax(0, 1fr); }
+}
 @container (max-width: 935px) {
   .list-view .skill-card {
     grid-template-columns: minmax(120px, 1fr) 126px 46px 70px 42px 110px 16px;

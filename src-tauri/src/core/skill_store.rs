@@ -517,12 +517,52 @@ impl SkillStore {
         binding: Option<(&str, &str)>,
         content: &std::collections::BTreeMap<String, (String, i64)>,
     ) -> Result<()> {
+        self.add_bound_peer(None, record, binding.map(|(k, v)| (k, None, v)), content)
+    }
+
+    /// For local adoption the new Skill, first peer, baseline and exact account
+    /// or Bot grant must commit together. Never update a pre-existing Skill.
+    pub(super) fn add_bound_peer(
+        &self,
+        new_skill: Option<&SkillRecord>,
+        record: &SkillTargetRecord,
+        binding: Option<(&str, Option<&str>, &str)>,
+        content: &std::collections::BTreeMap<String, (String, i64)>,
+    ) -> Result<()> {
         self.with_conn(|conn| {
             let tx = rusqlite::Transaction::new_unchecked(
                 conn,
                 rusqlite::TransactionBehavior::Immediate,
             )?;
             let id = &record.skill_id;
+            if let Some(skill) = new_skill {
+                anyhow::ensure!(skill.id == *id, "SKILL_CHANGED");
+                let created = tx.execute(
+                    "INSERT INTO skills(id,name,description,source_type,source_ref,central_path,
+                        content_hash,created_at,updated_at,last_sync_at,last_seen_at,enabled,status)
+                     SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,1,'ok'
+                     WHERE NOT EXISTS(SELECT 1 FROM skills WHERE name=?2 COLLATE NOCASE
+                        OR central_path=?6 COLLATE NOCASE OR source_ref=?5 COLLATE NOCASE)",
+                    params![
+                        id,
+                        skill.name,
+                        skill.description,
+                        skill.source_type,
+                        skill.source_ref,
+                        skill.central_path,
+                        skill.content_hash,
+                        skill.created_at,
+                        skill.updated_at,
+                        skill.last_sync_at,
+                        skill.last_seen_at
+                    ],
+                )?;
+                anyhow::ensure!(created == 1, "LOCAL_CONFLICT");
+                tx.execute(
+                    "INSERT INTO settings(key,value) VALUES(?1,?2)",
+                    params![format!("local_adopted:{id}"), record.id],
+                )?;
+            }
             let free: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM skills WHERE id=?1 AND enabled=1)
                  AND NOT EXISTS(SELECT 1 FROM skill_targets WHERE target_path=?2
@@ -563,8 +603,16 @@ impl SkillStore {
                 anyhow::ensure!(current == *content, "BASELINE_CHANGED");
             }
             upsert_skill_target_on_conn(&tx, record)?;
-            if let Some((k, v)) = binding {
-                tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2)", [k, v])?;
+            if let Some((k, prior, v)) = binding {
+                if let Some(previous) = prior {
+                    let count = tx.execute(
+                        "UPDATE settings SET value=?1 WHERE key=?2 AND value=?3",
+                        params![v, k, previous],
+                    )?;
+                    anyhow::ensure!(count == 1, "BINDING_CHANGED");
+                } else {
+                    tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2)", [k, v])?;
+                }
             }
             tx.commit()?;
             Ok(())
@@ -760,14 +808,30 @@ impl SkillStore {
         })
     }
 
+    pub(crate) fn locally_adopted_ids(&self) -> Result<std::collections::HashSet<String>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT s.id FROM skills s JOIN settings t ON t.key='local_adopted:' || s.id",
+            )?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     pub fn delete_skill(&self, skill_id: &str) -> Result<()> {
         self.with_conn(|conn| {
-            conn.execute("DELETE FROM skills WHERE id = ?1", params![skill_id])?;
+            let tx = conn.unchecked_transaction()?;
+            tx.execute("DELETE FROM skills WHERE id = ?1", params![skill_id])?;
+            tx.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                params![format!("local_adopted:{skill_id}")],
+            )?;
             // 基线表没有外键，跟着一起清掉
-            let _ = conn.execute(
+            let _ = tx.execute(
                 "DELETE FROM skill_baselines WHERE skill_id = ?1",
                 params![skill_id],
             );
+            tx.commit()?;
             Ok(())
         })
     }

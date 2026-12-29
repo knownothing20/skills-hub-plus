@@ -81,6 +81,24 @@ pub fn resolve_skill_source(skill: &SkillRecord) -> std::path::PathBuf {
     std::path::PathBuf::from(&skill.central_path)
 }
 
+/// An adopted source can be a Bot or a reused account profile. Never rely on
+/// the source_ref string alone for a one-way copy outside peer reconciliation.
+pub(crate) fn check_adopted_source(store: &SkillStore, skill: &SkillRecord) -> anyhow::Result<()> {
+    let Some(id) = store.get_setting(&format!("local_adopted:{}", skill.id))? else {
+        return Ok(());
+    };
+    let targets = store.list_skill_targets(&skill.id)?;
+    let bound = targets
+        .iter()
+        .find(|t| t.id == id)
+        .ok_or_else(|| anyhow::anyhow!("LOCAL_SOURCE_CHANGED"))?;
+    anyhow::ensure!(
+        skill.source_ref.as_deref() == Some(bound.target_path.as_str()),
+        "LOCAL_SOURCE_CHANGED"
+    );
+    super::verify_bound_target(store, bound)
+}
+
 pub fn sync_mode_name(mode: SyncMode) -> &'static str {
     match mode {
         SyncMode::Copy => "copy",
@@ -241,10 +259,16 @@ pub(super) fn auto_reconcile_skill_targets_locked(
             .map(|entry| entry.to_lowercase())
             .collect();
     let skills = store.list_skills()?;
+    // An independent import authorizes one existing location. Name or content
+    // equality elsewhere is not consent to merge rules or register a peer.
+    let independent = store.locally_adopted_ids()?;
     let now = now_ms();
     let mut reconciled_count = 0;
 
     for skill in &skills {
+        if independent.contains(&skill.id) {
+            continue;
+        }
         if let Some(fid) = filter_skill_id {
             if skill.id != fid {
                 continue;
@@ -373,6 +397,7 @@ pub fn sync_skill_to_tool_impl(
     }
     ensure_central_repo(central_root)?;
     let central_source = std::path::PathBuf::from(&skill.central_path);
+    check_adopted_source(store, &skill)?;
     let managed_source = resolve_skill_source(&skill);
     if paths_have_same_identity(&managed_source, &central_source)? {
         validate_direct_skill_path(central_root, &managed_source)?;
@@ -974,7 +999,14 @@ pub fn preflight_enable_targets<R: tauri::Runtime>(
     validate_skill_name(&skill.name)?;
     let central_root = resolve_central_repo_path(app, store)?;
     let central_source = std::path::PathBuf::from(&skill.central_path);
-    let managed_source = resolve_skill_source(skill);
+    let managed_source = if store
+        .get_setting(&format!("local_adopted:{}", skill.id))?
+        .is_some()
+    {
+        central_source.clone()
+    } else {
+        resolve_skill_source(skill)
+    };
     if paths_have_same_identity(&managed_source, &central_source)? {
         validate_direct_skill_path(&central_root, &managed_source)?;
         let expected_source = direct_skill_child(&central_root, &skill.name)?;
@@ -990,12 +1022,29 @@ pub fn preflight_enable_targets<R: tauri::Runtime>(
 
     // Bot restoration is bound to the current identity and handled by its own policy.
     let mut original_targets = store.list_skill_targets(&skill.id)?;
-    original_targets.retain(|t| t.tool != crate::core::bot_sync::TOOL);
+    let original = store.get_setting(&format!("local_adopted:{}", skill.id))?;
+    original_targets
+        .retain(|t| t.tool != crate::core::bot_sync::TOOL || original.as_deref() == Some(&t.id));
     let mut plans_by_path =
         std::collections::BTreeMap::<std::path::PathBuf, EnableTargetPlan>::new();
 
     // Validate every saved row before creating even the first target.
     for target in &original_targets {
+        if original.as_deref() == Some(&target.id) {
+            // Disabling an adopted source pauses sync without moving user files.
+            anyhow::ensure!(
+                target.status == "disabled"
+                    && skill.source_ref.as_deref() == Some(&target.target_path)
+                    && std::path::Path::new(&target.target_path)
+                        .join("SKILL.md")
+                        .is_file(),
+                "LOCAL_SOURCE_CHANGED"
+            );
+            if target.tool != crate::core::bot_sync::TOOL {
+                super::verify_bound_target(store, target)?;
+            }
+            continue;
+        }
         if crate::core::onboarding::is_tool_ignored(store, &target.tool)
             && !crate::core::onboarding::is_skill_whitelisted(store, &target.tool, &skill.name)
         {
@@ -1228,9 +1277,21 @@ where
     }
 
     let (original_targets, plans) = preflight_enable_targets(app, store, &skill)?;
-    let managed_source = resolve_skill_source(&skill);
+    let managed_source = if store
+        .get_setting(&format!("local_adopted:{}", skill.id))?
+        .is_some()
+    {
+        std::path::PathBuf::from(&skill.central_path)
+    } else {
+        resolve_skill_source(&skill)
+    };
     let mut restored_journal = Vec::new();
     let mut mode_by_path = std::collections::BTreeMap::new();
+    if let Some(original) = store.get_setting(&format!("local_adopted:{skill_id}"))? {
+        if let Some(t) = original_targets.iter().find(|t| t.id == original) {
+            mode_by_path.insert(std::path::PathBuf::from(&t.target_path), t.mode.clone());
+        }
+    }
 
     for plan in &plans {
         let restored = match restore_target(&managed_source, plan) {
@@ -1892,6 +1953,9 @@ pub async fn promote_target_to_owner(
             }
         }
 
+        super::verify_bound_target(&store, &target)?;
+        anyhow::ensure!(store.get_setting(&format!("local_adopted:{skillId}"))?.is_none(),
+            "ORIGINAL_PROTECTED|本地托管的原件已绑定，无法切换来源");
         // 链接不能当原件：先把内容实体化到该位置
         let (is_link, _) = crate::core::tool_adapters::detect_link(&target_path);
         if is_link {

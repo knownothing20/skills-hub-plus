@@ -10,6 +10,9 @@ import type {
   ToolOption,
 } from './types'
 import SkillCard from './SkillCard'
+import { InventoryStatus, LocalSkillRow } from './QuickAssignments'
+import type { LocalInventory } from '../../hooks/useLocalInventory'
+import type { LocalSkill } from './types'
 
 type GithubInfo = {
   label: string
@@ -24,6 +27,10 @@ type SkillsListProps = {
   onRefreshMirror?: (skillId: string) => void
   plan: OnboardingPlan | null
   visibleSkills: ManagedSkill[]
+  inventory: LocalInventory
+  visibleLocal: LocalSkill[]
+  sortBy: 'name' | 'updated'
+  problemSkillNames: Set<string>
   installedTools: ToolOption[]
   loading: boolean
   bulkMode: boolean
@@ -61,6 +68,10 @@ type SkillsListProps = {
 const SkillsList = ({
   plan,
   visibleSkills,
+  inventory,
+  visibleLocal,
+  sortBy,
+  problemSkillNames,
   installedTools,
   loading,
   bulkMode,
@@ -97,6 +108,14 @@ const SkillsList = ({
   t,
 }: SkillsListProps) => {
   const selectedSkillSet = new Set(selectedSkillIds)
+  const rows = [...visibleSkills, ...visibleLocal]
+  if (sortBy === 'name') {
+    rows.sort((a, b) => {
+      const aProblem = 'id' in a && problemSkillNames.has(a.name)
+      const bProblem = 'id' in b && problemSkillNames.has(b.name)
+      return Number(bProblem) - Number(aProblem) || a.name.localeCompare(b.name)
+    })
+  }
 
   return (
     <div
@@ -149,11 +168,15 @@ const SkillsList = ({
         </div>
       ) : null}
 
-      {visibleSkills.length === 0 ? (
+      <InventoryStatus inventory={inventory}/>
+      {visibleLocal.length > 0 && <p className="inventory-count">
+        {t('inventory.counts', { managed: visibleSkills.length, local: visibleLocal.length })}
+      </p>}
+      {visibleSkills.length === 0 && visibleLocal.length === 0 && !inventory.reading && !inventory.error ? (
         <div className="empty">{t('skillsEmpty')}</div>
       ) : (
         <div className={`skills-table ${viewMode}-view`}>
-          {visibleSkills.map((skill) => (
+          {rows.map((skill) => 'id' in skill ? (
             <SkillCard
               key={skill.id}
               skill={skill}
@@ -189,7 +212,7 @@ const SkillsList = ({
               getSkillProjects={getSkillProjects}
               t={t}
             />
-          ))}
+          ) : <LocalSkillRow key={skill.path} skill={skill} inventory={inventory} disabled={loading || bulkMode}/>)}
         </div>
       )}
     </div>

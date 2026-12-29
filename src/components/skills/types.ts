@@ -41,6 +41,20 @@ export type TagWithCountDto = TagDto & {
   updated_at: number
 }
 
+export type LocalSkill = {
+  name: string
+  description: string | null
+  version: string | null
+  path: string
+  kind: 'tool' | 'account' | 'bot'
+  tool: string
+  app: string
+  owner: string
+  key: string
+  identity: string
+  conflict: boolean
+}
+
 export type ManagedSkill = {
   id: string
   name: string

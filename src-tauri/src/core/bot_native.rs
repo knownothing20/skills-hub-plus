@@ -46,8 +46,15 @@ pub fn verify_target(store: &SkillStore, t: &SkillTargetRecord) -> Result<()> {
     {
         ensure!(f.root == root, "Folder changed");
         f.check()?;
-    } else {
-        orca::verify_root(root, &t.instance, &policy)?;
+    } else if orca::verify_root(root, &t.instance, &policy)? {
+        ensure!(
+            skill.source_ref.as_deref().map(Path::new) == Some(path)
+                && store
+                    .get_setting(&format!("local_adopted:{}", skill.id))?
+                    .as_deref()
+                    == Some(t.id.as_str()),
+            "Unbound Bot directory"
+        );
     }
     plain(path, true)?;
     plain(&path.join("SKILL.md"), false)?;
@@ -208,14 +215,21 @@ fn state(
 ) -> Result<&'static str> {
     check_bot(bot)?;
     ensure!(valid_name(&s.name), "Invalid name");
-    let path = bot.root.join(&s.name);
+    let mut path = bot.root.join(&s.name);
     let skill = store.get_skill_by_id(&s.id)?.context("Missing Skill")?;
     ensure!(skill.name == s.name, "Skill changed");
-    if let Some(t) = target {
-        ensure!(Path::new(&t.target_path) == path, "Target moved");
-    }
     if !skill.enabled && target.is_some_and(|t| t.status == "disabled") && want {
         return Ok("off");
+    }
+    if let Some(t) = target {
+        let bound = Path::new(&t.target_path);
+        if bound != path {
+            // An explicitly adopted provider-specific copy must stay there.
+            // Never recreate it under the default Bot root if it disappears.
+            ensure!(!bot.manual, "Target moved");
+            verify_target(store, t)?;
+            path = bound.to_owned();
+        }
     }
     if !want || !skill.enabled {
         if target.is_none() {
@@ -280,8 +294,9 @@ pub(super) fn sync(
         if status != "off" {
             bot.states.insert(s.id.clone(), status);
         }
-        if target.is_some() && status != "conflict" {
-            bot.local.remove(&s.name);
+        if let Some(t) = target.filter(|_| status != "conflict") {
+            bot.local
+                .retain(|_, path| path.as_path() != Path::new(&t.target_path));
         }
     }
 }

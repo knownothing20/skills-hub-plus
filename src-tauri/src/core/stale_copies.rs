@@ -238,6 +238,8 @@ pub fn refresh_stale_copy(
         .get_skill_target(skill_id, tool, "global", None)?
         .ok_or_else(|| anyhow::anyhow!("target tool not found for skill"))?;
 
+    crate::commands::check_adopted_source(store, &skill)?;
+    crate::commands::verify_bound_target(store, &target)?;
     let source = skill_source_dir(&skill);
     let target_path = Path::new(&target.target_path);
 

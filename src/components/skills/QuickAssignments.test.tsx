@@ -1,18 +1,29 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QuickContext, type QuickTargets } from '../../hooks/useQuickTargets'
-import { AppAssignments } from './QuickAssignments'
+import { AppAssignments, AssignmentBoard, LocalSkillRow } from './QuickAssignments'
+import { filterLocal, localForGroup } from './localRules'
+import type { LocalSkill } from './types'
 import { assignmentCoverage, groupTargets, softwareIconKey, type Group } from './quickRules'
 import type { BotOverview, ManagedSkill, SkillRootInstanceDto } from './types'
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, values: Record<string, string>) => key === 'quick.open'
-      ? values.name + ' ' + values.count + '/' + values.total : values.defaultValue ?? key,
+      ? values.name + ' ' + values.count + '/' + values.total : values?.defaultValue ?? key,
   }),
 }))
 
 const skill = { enabled: true, id: 'demo', name: 'demo', targets: [] } as unknown as ManagedSkill
+
+const localBot: LocalSkill = {
+  name: 'sample-private', description: '示例', version: '1.0', path: '/bot/skills/sample-private',
+  kind: 'bot', tool: 'Orca', app: 'Orca', owner: '示例助手', key: '0', identity: '', conflict: false,
+}
+const inventory = {
+  items: [localBot], reading: false, writing: false, error: '',
+  refresh: async () => {}, adopt: async () => true,
+}
 
 function botData(included: number, provider = 'Orca'): BotOverview {
   return {
@@ -75,5 +86,57 @@ describe('software assignment icons', () => {
     expect(render(group, data)).toContain('custom-avatar')
     const [fallback] = groupTargets([], data)
     expect(render(fallback, data)).toContain('>EA</span>')
+  })
+})
+
+describe('local inventory', () => {
+  it('searches by Skill and source while respecting scope, tags and problem filters', () => {
+    const filters = {
+      searchQuery: ' SAMPLE ', scopeFilter: 'all' as const, toolFilter: 'all',
+      selectedTagIds: [], includeUntagged: false,
+    }
+    const items = [localBot, { ...localBot, name: 'sample-other', path: '/other', key: '1' }]
+    expect(filterLocal(items, filters)).toHaveLength(2)
+    expect(filterLocal(items, { ...filters, searchQuery: '示例助手' })).toHaveLength(2)
+    expect(filterLocal(items, { ...filters, scopeFilter: 'project' })).toEqual([])
+    expect(filterLocal(items, { ...filters, toolFilter: 'Other' })).toEqual([])
+    expect(filterLocal(items, { ...filters, selectedTagIds: [1] })).toEqual([])
+    expect(filterLocal(items, { ...filters, includeUntagged: true })).toHaveLength(2)
+    expect(filterLocal(items, { ...filters, onlyProblemFilter: new Set<string>() })).toEqual([])
+  })
+
+  it('matches a real group member by provider and key, even with repeated display names', () => {
+    const group = groupTargets([], botData(1))[0]
+    const items = [localBot, { ...localBot, key: 'other' }, { ...localBot, tool: 'Other' }]
+    expect(localForGroup(items, group, 'sample')).toEqual([localBot])
+    expect(localForGroup(items, group, 'no match')).toEqual([])
+    const row = { provider: 'App', tool: 'app', label: 'Profile 1', account: { user_id: '1' } } as SkillRootInstanceDto
+    const account = { ...localBot, kind: 'account' as const, tool: 'app', key: row.label }
+    const accountGroup = groupTargets([row], null)[0]
+    expect(localForGroup([localBot, account, { ...account, key: 'Profile 2' }], accountGroup, '')).toEqual([account])
+  })
+
+  it('shows source and adoption on the quick page even with an empty managed library', () => {
+    const bots = botData(1)
+    const targets = { bots, groups: groupTargets([], bots) } as QuickTargets
+    const html = renderToStaticMarkup(<AssignmentBoard kind="bot" skills={[]} inventory={inventory}
+      initialTool="" targets={targets} detailed={() => {}} />)
+    for (const value of ['sample-private', '示例助手', 'inventory.local', 'inventory.adopt']) {
+      expect(html).toContain(value)
+    }
+    expect(html).not.toContain('bots.noMatch')
+  })
+
+  it('renders conflicts without an adoption action', () => {
+    const html = renderToStaticMarkup(<LocalSkillRow inventory={inventory} skill={{ ...localBot, conflict: true }}/>)
+    expect(html).toContain('inventory.conflict')
+    expect(html).not.toContain('inventory.adopt')
+  })
+
+  it('keeps an unidentified account source read only', () => {
+    const html = renderToStaticMarkup(<LocalSkillRow inventory={inventory}
+      skill={{ ...localBot, kind: 'account', identity: '' }}/>)
+    expect(html).toContain('inventory.unverified')
+    expect(html).not.toContain('inventory.adopt')
   })
 })

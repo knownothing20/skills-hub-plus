@@ -132,6 +132,7 @@ pub async fn refresh_skill_mirror(
         let skill = store
             .get_skill_by_id(&skill_id)?
             .ok_or_else(|| anyhow::anyhow!("SKILL_NOT_FOUND|{skill_id}"))?;
+        super::check_adopted_source(&store, &skill)?;
         let Some(source_ref) = skill.source_ref.as_deref() else {
             anyhow::bail!("NO_SOURCE|{skill_id}");
         };

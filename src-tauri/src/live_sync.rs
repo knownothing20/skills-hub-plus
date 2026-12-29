@@ -248,6 +248,9 @@ struct Index {
     /// deleting, recreating or renaming the peer directory is still reported.
     anchors: BTreeSet<PathBuf>,
     discovery: BTreeSet<String>,
+    /// Only immediate children of profile and Bot parents matter. These
+    /// anchors must never expand into recursive watches of unrelated data.
+    inventory_anchors: BTreeSet<String>,
     /// `.skillignore` rules per peer key. A large checkout produces hundreds of
     /// events per peer; re-reading the file for each was pure overhead.
     ignore: BTreeMap<String, Vec<String>>,
@@ -263,6 +266,10 @@ impl Index {
         for (_, root) in sources {
             index.roots.insert(root.clone());
             index.discovery.insert(key(root));
+        }
+        match crate::core::local_inventory::watch_roots(store) {
+            Ok(roots) => index.add_inventory_roots(roots),
+            Err(e) => log::warn!("[live] cannot refresh local discovery paths: {e:#}"),
         }
         let targets = library_health::grouped_targets(store)?;
         // Whole-directory replacement invalidates a watcher attached to the old child.
@@ -291,6 +298,34 @@ impl Index {
             }
         }
         Ok(index)
+    }
+
+    fn add_inventory_roots(&mut self, roots: crate::core::local_inventory::WatchRoots) {
+        for root in roots.recursive {
+            if root.is_absolute() && root.parent().is_some() && root.is_dir() {
+                self.discovery.insert(key(&root));
+                self.roots.insert(root);
+            }
+        }
+        for parent in roots.anchors {
+            if parent.is_absolute() && parent.parent().is_some() && parent.is_dir() {
+                self.inventory_anchors.insert(key(&parent));
+                self.anchors.insert(parent);
+            }
+        }
+    }
+
+    fn inventory_structure_changed(&self, paths: &BTreeSet<PathBuf>) -> bool {
+        paths.iter().any(|p| {
+            self.inventory_anchors.contains(&key(p))
+                || (p
+                    .parent()
+                    .is_some_and(|parent| self.inventory_anchors.contains(&key(parent)))
+                    && (p.is_dir()
+                        || !p.exists()
+                        || p.file_name()
+                            .is_some_and(|f| f.eq_ignore_ascii_case("bot.json"))))
+        })
     }
 
     /// Watch skill roots, never entire drives or unrelated project parents.
@@ -977,6 +1012,15 @@ fn run<R: tauri::Runtime>(
             // deleted earlier is no longer watched and must re-attach once the
             // parent anchor reports it was recreated.
             let replaced = std::mem::take(&mut structural);
+            if index.inventory_structure_changed(&replaced) {
+                discovery = true;
+                for anchor in replaced_roots(&replaced, &anchored) {
+                    anchored.remove(&anchor);
+                    if let Some(ref mut w) = watcher {
+                        let _ = w.unwatch(&anchor);
+                    }
+                }
+            }
             if let Some(ref mut w) = watcher {
                 let complete =
                     reattach_replaced(&index, &replaced, &mut watching, |root, watched| {
@@ -990,6 +1034,12 @@ fn run<R: tauri::Runtime>(
                 }
             }
             let batch = std::mem::take(&mut events);
+            discovery |= batch.iter().any(|p| {
+                p.file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("bot.json"))
+                    && p.parent()
+                        .is_some_and(|parent| index.inventory_anchors.contains(&key(parent)))
+            });
             index.invalidate_ignore(&batch);
             for path in batch {
                 discovery |= index.classify(&path, &mut dirty);
@@ -1083,6 +1133,11 @@ fn run<R: tauri::Runtime>(
                 if watching.len() != index.roots.len() || anchored.len() != anchors.len() {
                     next_audit = next_audit.min(now + WATCH_RETRY);
                 }
+            }
+            // Also refresh on a periodic audit after missed events. The UI
+            // queries metadata on demand; a tray-only app has no list to fill.
+            if !app.webview_windows().is_empty() {
+                let _ = app.emit("local-inventory-changed", ());
             }
             if let Err(e) = state.discover(&app, &store, &sources) {
                 log::warn!("Discovery failed: {e}");
@@ -1408,6 +1463,29 @@ mod tests {
             ));
             index = reload();
         }
+        Ok(())
+    }
+
+    #[test]
+    fn inventory_watch_is_bounded_and_never_schedules_unmanaged_copies() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let bots = tmp.path().join("bots");
+        let root = bots.join("alpha/skills");
+        std::fs::create_dir_all(&root)?;
+        let mut index = Index::default();
+        index.add_inventory_roots(crate::core::local_inventory::WatchRoots {
+            recursive: vec![root.clone()],
+            anchors: vec![bots.clone(), root.clone()],
+        });
+        assert_eq!(index.uncovered_anchors(), BTreeSet::from([bots.clone()]));
+        assert_eq!(index.roots, BTreeSet::from([root.clone()]));
+        let mut dirty = BTreeSet::new();
+        assert!(index.classify(&root.join("demo/SKILL.md"), &mut dirty));
+        assert!(!index.classify(&root.join("demo/private/data"), &mut dirty));
+        assert!(!index.classify(&bots.join("alpha/chats/session"), &mut dirty));
+        assert!(index.inventory_structure_changed(&BTreeSet::from([bots.join("beta")])));
+        assert!(!index.inventory_structure_changed(&BTreeSet::from([bots.join("beta/chats")])));
+        assert!(dirty.is_empty());
         Ok(())
     }
 

@@ -175,3 +175,41 @@ pub async fn get_local_candidates(
     .map_err(|err| err.to_string())?
     .map_err(format_anyhow_error)
 }
+
+/// Unmanaged source paths are reported separately from the managed library.
+/// Reading this list must not invoke auto_reconcile_skill_targets.
+#[tauri::command]
+pub async fn get_local_inventory(
+    store: State<'_, SkillStore>,
+) -> Result<Vec<crate::core::local_inventory::LocalSkill>, String> {
+    let store = SkillStore::read_only(store.db_path().to_owned());
+    tauri::async_runtime::spawn_blocking(move || crate::core::local_inventory::list(&store))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(format_anyhow_error)
+}
+
+#[tauri::command]
+pub async fn adopt_local_skill(
+    app: tauri::AppHandle,
+    store: State<'_, SkillStore>,
+    path: std::path::PathBuf,
+    kind: String,
+    tool: String,
+    key: String,
+    identity: String,
+) -> Result<(), String> {
+    use tauri::Emitter;
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
+        let central = crate::core::central_repo::resolve_central_repo_path(&app, &store)?;
+        crate::core::local_adoption::adopt(&store, &central, &path, &kind, &tool, &key, &identity)?;
+        let _ = app.emit("skills-updated", ());
+        let _ = app.emit("overview-invalidated", ());
+        let _ = app.emit("local-inventory-changed", ());
+        Ok(())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(format_anyhow_error)
+}

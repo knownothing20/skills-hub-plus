@@ -12,8 +12,16 @@ const data: BotOverview = {
   bots: [{ key: 'one', provider: 'Orca', manual: false, folder: 'bot', name: 'Reviewer', engine: 'codex', rules: initial, local: { 'private-skill': '/bot/skills/private-skill' }, states: { demo: 'conflict' } }],
 }
 function render(key: string, overview = data) {
+  const inventory = {
+    items: [{
+      name: 'private-skill', path: '/bot/skills/private-skill', kind: 'bot' as const,
+      app: 'Orca', tool: 'Orca', owner: 'Reviewer', key: 'one', identity: '',
+      description: null, version: null, conflict: false,
+    }],
+    reading: false, writing: false, error: '', refresh: async () => {}, adopt: async () => true,
+  }
   return renderToStaticMarkup(<BotEditor data={overview} selectedKey={key} setSelectedKey={() => {}}
-    busy={false} submit={() => {}} onImportLocal={() => {}} t={((k: string) => k) as TFunction} />)
+    busy={false} submit={() => {}} inventory={inventory} t={((k: string) => k) as TFunction} />)
 }
 
 describe('Cross-application Bot assignments', () => {
@@ -49,6 +57,7 @@ describe('Cross-application Bot assignments', () => {
     const view = render('one')
     for (const field of ['Reviewer', 'bots.conflict', 'private-skill', 'bots.exclude', 'bots.follow', '1.2.3']) expect(view).toContain(field)
     expect(view).not.toContain('bots.sharedHint')
+    expect(render('')).not.toContain('private-skill')
   })
   it('shows shared recipients and detects missing bots', () => {
     expect(render('')).toContain('bots.recipients')

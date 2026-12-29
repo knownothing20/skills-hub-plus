@@ -14,6 +14,7 @@ use super::{
     skill_store::{SkillRecord, SkillStore},
 };
 use anyhow::{ensure, Context, Result};
+pub(super) use orca::watch_bot_roots;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -84,21 +85,21 @@ fn native_default() -> bool {
 #[derive(Serialize)]
 pub struct Bot {
     native: bool,
-    provider: String,
+    pub(super) provider: String,
     manual: bool,
     #[serde(skip)]
     source: SourceKind,
     #[serde(skip)]
     legacy: Option<(String, String)>,
-    key: String,
-    name: String,
+    pub(super) key: String,
+    pub(super) name: String,
     folder: String,
     engine: String,
     rules: Rules,
-    local: Map<String, PathBuf>,
+    pub(super) local: Map<String, PathBuf>,
     states: Map<String, &'static str>,
     #[serde(skip)]
-    root: PathBuf,
+    pub(super) root: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -159,13 +160,9 @@ fn discover(store: &SkillStore, home: &Path, policy: &Policy) -> Result<(Vec<Bot
             skipped += 1;
             continue;
         }
-        let local = super::tool_adapters::list_skill_dirs(&folder.root)
+        let local = super::local_inventory::plain_skill_dirs(&folder.root)
             .into_iter()
-            .filter_map(|name| {
-                let path = folder.root.join(&name);
-                (plain(&path, true).is_ok() && plain(&path.join("SKILL.md"), false).is_ok())
-                    .then_some((name, path))
-            })
+            .filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), path)))
             .collect();
         bots.push(Bot {
             native: false,
@@ -189,6 +186,67 @@ fn discover(store: &SkillStore, home: &Path, policy: &Policy) -> Result<(Vec<Bot
         });
     }
     Ok((bots, skipped))
+}
+
+pub(super) fn inventory_bots(store: &SkillStore, home: &Path) -> Result<Vec<Bot>> {
+    let raw = store.get_setting(KEY)?;
+    let policy = serde_json::from_str(raw.as_deref().unwrap_or("{}"))?;
+    let (mut bots, _) = discover(store, home, &policy)?;
+    for bot in &mut bots {
+        bot.native = permits_adoption(&policy, &bot.key);
+        if let Some(owned) = policy.owned.get(&bot.key) {
+            for alias in owned.keys() {
+                bot.local.remove(alias);
+            }
+        }
+    }
+    Ok(bots)
+}
+
+fn permits_adoption(policy: &Policy, key: &str) -> bool {
+    !policy.owned.contains_key(key)
+        && (!policy.bots.contains_key(key) || policy.native.contains(key))
+}
+
+pub(super) fn can_adopt_inventory(bot: &Bot) -> bool {
+    bot.native
+}
+
+pub(super) fn can_adopt_bot_name(name: &str) -> bool {
+    valid_name(name)
+}
+
+/// Build only the selected grant. The caller commits it by compare-and-swap
+/// alongside the new Skill and peer, never by running a global Bot sync.
+pub(super) fn adoption_policy(
+    store: &SkillStore,
+    key: &str,
+    root: &Path,
+    name: &str,
+    id: &str,
+) -> Result<(&'static str, Option<String>, String)> {
+    ensure!(valid_name(name), "Invalid Bot skill name");
+    let raw = store.get_setting(KEY)?;
+    let mut policy: Policy = serde_json::from_str(raw.as_deref().unwrap_or("{}"))?;
+    ensure!(permits_adoption(&policy, key), "LEGACY_BOT_ASSIGNMENT");
+    if let Some(folder) = managed_folders::load(store)?
+        .into_iter()
+        .find(|f| f.kind == Kind::Bot && f.key == key)
+    {
+        ensure!(folder.root == root, "Folder changed");
+        folder.check()?;
+    } else {
+        orca::verify_root(root, key, &policy)?;
+    }
+    policy.native.insert(key.to_owned());
+    policy
+        .bots
+        .entry(key.to_owned())
+        .or_default()
+        .include
+        .insert(id.to_owned());
+    policy.revision += 1;
+    Ok((KEY, raw, serde_json::to_string(&policy)?))
 }
 
 pub(super) fn lock() -> Result<std::sync::MutexGuard<'static, ()>> {
