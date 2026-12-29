@@ -8,6 +8,13 @@ export type Member = { id: string; name: string; detail: string } & (
 
 export type Group = { id: string; provider: string; tool?: string; brand?: ToolOption; members: Member[] }
 
+// Keep labels stable across search and matrix switches. Names are presentation only.
+export function botLabels(members: Member[]) {
+  const labels = members.map(member => Array.from(member.name.trim()).slice(0, 2).join('').toUpperCase())
+  return labels.map((label, index) => !label || /^#\d+$/.test(label) || labels.indexOf(label) !== labels.lastIndexOf(label)
+    ? `#${index + 1}` : label)
+}
+
 export function groupTargets(rows: Account[], data: BotOverview | null, tools: ToolOption[] = []) {
   const groups = new Map<string, Group>()
   function add(provider: string, member: Member, tool?: string) {

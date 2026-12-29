@@ -2852,33 +2852,93 @@
   font-size: 13px;
   color: var(--text-secondary);
 }
-.local-skill {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  background: var(--bg-panel);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  font-size: 13px;
+.bot-scroll {
+  min-width: 0; min-height: 160px; overflow: auto; padding: 2px 3px 12px; flex: 1;
 }
-.local-identity, .local-action { display: flex; align-items: center; gap: 10px; }
-.local-identity > div, .local-origin { min-width: 0; }
-.local-identity strong, .local-identity p, .local-origin span, .local-origin code {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.bot-view {
+  display: inline-flex; gap: 2px; padding: 3px; background: var(--bg-panel);
+  border: 1px solid var(--border-subtle); border-radius: 9px;
 }
-.local-identity strong { font-size: 14px; }
-.local-identity small, .local-identity p, .local-origin code, .local-action > span:first-child {
-  font-size: 12px;
-  color: var(--text-secondary);
+.bot-view button {
+  border: 0; gap: 5px; padding: 4px 9px; min-height: 28px; color: var(--text-secondary);
 }
-.local-origin code, .quick-dialog code { font-family: var(--font-mono); }
-.local-action { justify-content: space-between; flex-wrap: wrap; }
+.bot-view button[aria-pressed=true] {
+  color: var(--accent-primary); background: var(--accent-soft-bg); font-weight: 600;
+}
+.orca-panel .skill-card .skill-title-line button,
+.skill-card button:is(.local-origin, .local-more, .local-logo, .bot-count) {
+  min-height: 0; border: 0; padding: 0; background: transparent; cursor: pointer;
+  flex-wrap: nowrap; gap: 4px;
+}
+.orca-panel .skill-card .skill-name.clickable {
+  display: block; font-size: 14px; text-align: left;
+}
+.orca-panel .skill-card .skill-source-copy { display: grid; color: var(--text-secondary); }
+.list-view .skill-card:is(.local-skill, .bot-skill) { cursor: default; }
+.skill-card button.local-logo {
+  width: 24px; height: 24px; border-radius: 6px; display: grid; place-content: center;
+  border: 1px solid var(--border-subtle); background: var(--bg-panel);
+}
+.local-logo .tool-brand-icon { width: 18px; height: 18px; }
+.skill-card .local-badge {
+  background: var(--accent-soft-bg); color: var(--accent-primary); border-color: var(--accent-soft-border);
+}
+.skill-card button.local-origin {
+  display: flex; align-items: center; grid-column: time-start / tools-end; grid-row: time;
+  color: var(--text-secondary); font-size: 12px; text-align: left;
+  min-width: 0; max-width: 100%;
+}
+.local-origin .local-inline-label { display: none; color: var(--accent-primary); flex: none; }
+.orca-list .local-origin .local-inline-label { display: inline; }
+.local-origin span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-card button.local-origin:hover { color: var(--accent-primary); }
+.local-action {
+  display: flex; justify-content: flex-end; align-items: center; gap: 10px;
+  grid-column: toggle-start / arrow-end; grid-row: actions;
+}
+.local-action button:is(.btn, .local-conflict) {
+  flex-wrap: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  font-size: 12px; font-weight: 500; border-radius: 7px; border: 1px solid var(--accent-soft-border);
+  padding: 4px 10px; height: 30px; min-height: 30px; white-space: nowrap;
+  background: var(--accent-soft-bg); color: var(--accent-primary);
+}
+.local-action button.local-conflict {
+  background: transparent; color: var(--status-warning); border-color: transparent;
+}
 .local-action button:disabled { opacity: .6; cursor: not-allowed; }
+.local-action .local-more, .bot-skill button.bot-count { color: var(--text-secondary); }
+.local-action .local-more { display: grid; place-items: center; width: 16px; height: 30px; }
+.quick-dialog code { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.list-view .bot-skill .bot-avatars {
+  grid-column: tools-start / arrow-end; margin-right: 64px;
+  flex-wrap: wrap; gap: 7px; padding: 3px 5px 3px 10px;
+}
+.bot-skill button.bot-count {
+  grid-column: actions-start / arrow-end; grid-row: actions; justify-self: end;
+  display: flex; align-items: center; justify-content: end; gap: 5px;
+  font-size: 12px; min-height: 30px; font-variant-numeric: tabular-nums;
+}
+.bot-avatars button.bot-avatar {
+  position: relative; display: grid; place-items: center; flex: 0 0 30px;
+  width: 30px; height: 30px; min-height: 30px; padding: 0; border-radius: 50%;
+  background: var(--bg-element); color: var(--text-secondary); border: 1px solid var(--border-subtle);
+  font-size: 11px; font-weight: 600; letter-spacing: -.03em; white-space: nowrap;
+}
+.bot-avatars button.bot-avatar[aria-pressed=true] {
+  background: var(--accent-primary); border-color: var(--accent-primary); color: var(--accent-primary-fg);
+}
+.bot-avatars button.bot-avatar > svg {
+  position: absolute; bottom: -3px; right: -3px; border-radius: 50%; stroke-width: 3;
+  color: var(--accent-primary-fg); background: var(--status-success); box-shadow: 0 0 0 2px var(--bg-panel);
+}
+.bot-avatars button.bot-avatar[data-warning=true] > svg { background: var(--status-warning); }
+.bot-avatars button.bot-avatar:hover:not(:disabled) {
+  background: var(--accent-soft-bg); border-color: var(--accent-primary); color: var(--accent-primary);
+}
+.bot-avatars button.bot-avatar[aria-pressed=true]:hover:not(:disabled) {
+  background: var(--accent-primary-hover); color: var(--accent-primary-fg);
+}
 .quick-dialog button.local-confirm:not(:disabled) {
   border-color: var(--accent-primary);
   background: var(--accent-primary);
@@ -2886,27 +2946,28 @@
 }
 .quick-dialog button.local-confirm:hover:not(:disabled) { background: var(--accent-primary-hover); }
 .cards-view .local-skill {
-  grid-template-columns: minmax(0, 1fr);
-  min-height: 154px;
-  align-content: space-between;
+  display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 8px;
+  grid-template-areas: 'head head head' 'meta meta meta' 'origin time actions';
+  align-items: center;
+}
+.cards-view .local-skill .skill-card-head { grid-area: head; }
+.cards-view .local-skill .skill-meta-group { grid-area: meta; }
+.cards-view .local-skill .local-origin { grid-area: time; }
+.cards-view .local-skill .local-action { grid-area: actions; }
+.quick-local, .orca-list:has(.local-skill) { container-type: inline-size; }
+.quick-local {
+  max-height: min(35vh, 240px); overflow-y: auto; border-bottom: 1px solid var(--border-subtle);
 }
 .quick-scroll .local-skill, .orca-list .local-skill {
-  border: 0;
-  border-bottom: 1px solid var(--border-subtle);
-  border-radius: 0;
+  border: 0; border-bottom: 1px solid var(--border-subtle); border-radius: 0;
 }
-.quick-local {
-  max-height: min(35vh, 240px);
-  overflow-y: auto;
-  border-bottom: 1px solid var(--border-subtle);
+.orca-list .skill-card.local-skill {
+  display: grid; min-height: 54px; grid-template-columns: minmax(0, 1fr) 24px auto; gap: 6px; padding: 8px;
+  grid-template-areas: 'identity origin actions' 'time time time'; align-items: center;
 }
-@container (max-width: 680px) {
-  .list-view .local-skill { grid-template-columns: minmax(0, 1fr) auto; }
-  .list-view .local-origin { grid-column: 1 / -1; grid-row: 2; }
-}
-@media (max-width: 940px) {
-  .quick-scroll .local-skill, .orca-list .local-skill { grid-template-columns: minmax(0, 1fr); }
-}
+.orca-list .local-skill .skill-meta-group { display: none; }
+.orca-list .local-skill .local-origin { grid-area: time; }
+.orca-list .local-skill .local-action { grid-area: actions; }
 @container (max-width: 935px) {
   .list-view .skill-card {
     grid-template-columns: minmax(120px, 1fr) 126px 46px 70px 42px 110px 16px;
@@ -2921,6 +2982,51 @@
     grid-template-areas: 'identity origin time toggle actions' 'tools tools tools tools tools';
   }
   .list-view .skill-card :is(.skill-meta-group, .skill-open-hint) { display: none; }
+}
+@container (max-width: 1100px) {
+  .list-view .skill-card.bot-skill {
+    grid-template-columns: minmax(180px, 1fr) 88px minmax(280px, 392px) 60px;
+    grid-template-areas: 'identity time tools actions';
+  }
+  .list-view .bot-skill :is(.skill-meta-group, .skill-origin-cell) { display: none; }
+  .list-view .bot-skill .bot-avatars { grid-area: tools; margin-right: 0; }
+  .list-view .bot-skill button.bot-count { grid-area: actions; }
+}
+@container (max-width: 935px) {
+  .list-view .skill-card.local-skill {
+    grid-template-columns: minmax(180px, 1fr) 80px 26px minmax(80px, 180px) 122px;
+    grid-template-areas: 'identity meta origin time actions';
+  }
+  .list-view .local-skill .local-origin { grid-area: time; }
+  .list-view .local-skill .local-action { grid-area: actions; }
+}
+@container (min-width: 781px) and (max-width: 1100px) {
+  .bot-scroll .list-view .skill-card.local-skill {
+    grid-template-columns: minmax(180px, 1fr) 88px minmax(280px, 392px) 60px;
+    grid-template-areas: 'identity meta time actions';
+  }
+  .bot-scroll .list-view .local-skill .local-origin { grid-area: time; padding-left: 38px; padding-right: 70px; }
+  .bot-scroll .list-view .local-skill .skill-origin-cell { grid-area: time; justify-self: start; z-index: 1; }
+  .bot-scroll .list-view .local-skill .local-action { grid-column: time-start / actions-end; grid-row: actions; justify-self: end; }
+}
+@container (max-width: 780px) {
+  .list-view .skill-card.bot-skill {
+    grid-template-columns: minmax(110px, 1fr) 60px; row-gap: 5px;
+    grid-template-areas: 'identity actions' 'tools tools';
+  }
+  .list-view .bot-skill .skill-updated { display: none; }
+  .list-view .bot-skill .bot-avatars { padding-left: 0; border: 0; }
+  .list-view .skill-card.local-skill {
+    grid-template-columns: 26px minmax(0, 1fr) 112px; row-gap: 4px;
+    grid-template-areas: 'identity identity actions' 'origin time actions';
+  }
+  .list-view .local-skill .skill-meta-group { display: none; }
+  .list-view .local-skill .local-origin .local-inline-label { display: inline; }
+}
+@container (max-width: 440px) {
+  .list-view .skill-card.local-skill {
+    grid-template-areas: 'identity identity identity' 'origin time actions';
+  }
 }
 @keyframes quick-turn { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: no-preference) { .quick-spin { animation: quick-turn 1s linear infinite; } }

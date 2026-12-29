@@ -303,6 +303,7 @@ export default {
   skillsTitle: '托管中的 Skills',
   skillsEmpty: '没有符合条件的 Skills。',
   inventory: {
+    readOnly: '只读',
     counts: '已托管 {{managed}} · 本地独有 {{local}}',
     local: '本地独有',
     bot: 'Bot',
@@ -454,6 +455,10 @@ export default {
       '只刷新「主 skill 明确较新且副本无独有文件」的目标；改过的副本永远不自动覆盖。旧快照保存在 backup\\stale-copies，每个技能只保留最近一份。',
   },
   quick: {
+    botView: 'Bot 分配视图',
+    list: '列表',
+    matrix: '矩阵',
+    botListHint: '点击 Bot 图标分配技能，带勾表示已分配。点击行尾数量查看完整名单。',
     paused: '（另有 {{count}} 个账号不可用）',
     open: '{{name}} · 已分配 {{count}}/{{total}} · 点击选择',
     botsHint: '点击交叉位置，将这一行的 Skill 分配给对应 Bot。取消只影响该 Bot，共享清单保持不变。',

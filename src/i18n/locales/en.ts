@@ -305,6 +305,7 @@ export default {
   skillsTitle: 'Managed skills',
   skillsEmpty: 'No matching Skills.',
   inventory: {
+    readOnly: 'Read only',
     counts: '{{managed}} managed · {{local}} local only',
     local: 'Local only',
     bot: 'Bot',
@@ -486,6 +487,10 @@ export default {
       'Only refreshes copies that are clearly behind with no extra files; edited copies are never touched. Previous snapshots live in backup\\stale-copies, one per skill.',
   },
   quick: {
+    botView: 'Bot assignments view',
+    list: 'List',
+    matrix: 'Matrix',
+    botListHint: 'Click a bot to assign a Skill. A check marks an assignment. Click the count to see all bot names.',
     paused: ' ({{count}} unavailable accounts)',
     open: '{{name}} · {{count}}/{{total}} assigned · Choose recipients',
     botsHint: 'Click a cell to assign the Skill to that bot. Removing it affects only this bot and keeps the shared list intact.',

@@ -4,7 +4,7 @@ import { QuickContext, type QuickTargets } from '../../hooks/useQuickTargets'
 import { AppAssignments, AssignmentBoard, LocalSkillRow } from './QuickAssignments'
 import { filterLocal, localForGroup } from './localRules'
 import type { LocalSkill } from './types'
-import { assignmentCoverage, groupTargets, softwareIconKey, type Group } from './quickRules'
+import { assignmentCoverage, botLabels, groupTargets, softwareIconKey, type Group } from './quickRules'
 import type { BotOverview, ManagedSkill, SkillRootInstanceDto } from './types'
 
 vi.mock('react-i18next', () => ({
@@ -138,5 +138,52 @@ describe('local inventory', () => {
       skill={{ ...localBot, kind: 'account', identity: '' }}/>)
     expect(html).toContain('inventory.unverified')
     expect(html).not.toContain('inventory.adopt')
+  })
+})
+
+describe('Bot assignment list', () => {
+  it('defaults to one compact row per skill with independent pressed states and a matrix switch', () => {
+    const bots = botData(3)
+    bots.skills = [{ id: 'demo', name: 'demo', version: '2.0', codex: true, ready: true, folder_ready: true }]
+    const targets = { bots, groups: groupTargets([], bots) } as QuickTargets
+    const html = renderToStaticMarkup(<AssignmentBoard kind="bot" skills={[{ ...skill, version: '2.0' }]}
+      inventory={inventory} targets={targets} initialTool="" detailed={() => {}}/>)
+    expect(html).toContain('quick.matrix')
+    expect(html).not.toContain('<table')
+    expect(html.match(/class="bot-avatar"/g)).toHaveLength(10)
+    expect(html.match(/class="bot-avatar" aria-pressed="true"/g)).toHaveLength(3)
+    expect(html.match(/class="skill-identity"/g)).toHaveLength(2)
+    expect(html.match(/class="skill-version-badge"/g)).toHaveLength(2)
+    expect(html).toContain('Orca 3/10')
+    expect(html).not.toContain('<code>')
+    expect(html).toContain('inventory.adopt')
+  })
+
+  it('keeps duplicate initials distinct without changing the routing keys', () => {
+    const data = botData(1)
+    const members = groupTargets([], data)[0].members
+    const keys = members.map(m => m.id)
+    members[0].name = '设计一'
+    members[1].name = '设计二'
+    members[2].name = '写作助手'
+    members[3].name = '#1'
+    const labels = botLabels(members)
+    expect(labels[2]).toBe('写作')
+    expect(new Set(labels).size).toBe(members.length)
+    expect(members.map(m => m.id)).toEqual(keys)
+  })
+
+  it('retains the account matrix and its original controls', () => {
+    const row: SkillRootInstanceDto = {
+      provider: 'App', tool: 'app', label: 'Profile 1', instance: '', path: '/profile/skills',
+      is_primary: true, exists: true, skills: [],
+      account: { user_id: '1', signed_in: true, display_name: 'A', tenant_username: '', profile_name: 'Profile 1' },
+    }
+    const targets = { bots: null, groups: groupTargets([row], null) } as QuickTargets
+    const html = renderToStaticMarkup(<AssignmentBoard kind="account" inventory={inventory} targets={targets}
+      skills={[skill]} initialTool="" detailed={() => {}}/>)
+    expect(html).toContain('<table')
+    expect(html).toContain('quick-cell')
+    expect(html).not.toContain('bot-avatar')
   })
 })

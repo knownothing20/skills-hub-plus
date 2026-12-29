@@ -1633,7 +1633,7 @@ function App() {
               ) : (managementTab === 'bots' || managementTab === 'accounts') && !detailed ? (
                 <AssignmentBoard key={managementTab} kind={managementTab === 'bots' ? 'bot' : 'account'}
                   inventory={inventory}
-                  targets={quick} initialTool={accountTool} detailed={() => setDetailed(true)}
+                  targets={quick} formatRelative={formatRelative} initialTool={accountTool} detailed={() => setDetailed(true)}
                   skills={managedSkills.filter(skill => getSkillScope(skill) === 'global')} />
               ) : managementTab === 'bots' ? (
                 <BotPanel onQuick={() => setDetailed(false)} t={t} onCount={setBotCount} inventory={inventory} />
