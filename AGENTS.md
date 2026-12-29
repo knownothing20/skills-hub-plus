@@ -11,7 +11,7 @@
    ```bash
    gh workflow disable "CI" && git push origin main && gh workflow enable "CI"
    ```
-5. **git 身份**:全部提交署名 `knownothing20 <137740968+knownothing20@users.noreply.github.com>`(已配置,勿改)。
+5. **git 身份**:全部提交署名 `knownothing20 <137740359+knownothing20@users.noreply.github.com>`(已配置,勿改;数字是 GitHub 账号 ID)。
 
 ## ✅ 标准开发流程(唯一正确流程)
 
