@@ -500,7 +500,7 @@ fn sync_bot(bot: &mut Bot, skills: &[Source], policy: &mut Policy, apply: bool) 
 fn run(store: &SkillStore, home: &Path, change: Option<Change>, apply: bool) -> Result<Overview> {
     let _guard = lock()?;
     let _sync = if apply {
-        Some(super::peer_sync::lock_peer_sync()?)
+        Some(super::peer_sync::lock_peer_sync(store)?)
     } else {
         None
     };

@@ -74,6 +74,83 @@ def connect(db: Path, writable: bool = False) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{db}?mode=ro", uri=True)
 
 
+# ---------------------------------------------------------------- 跨进程同步锁
+
+# 与 Rust 侧 peer_sync::PEER_SYNC_LOCK_FILE 同名同目录：GUI、skills-hub-cli 和本脚本
+# 改写副本前都要拿到它，避免两个进程同时覆盖同一个技能。
+LOCK_FILE = "peer-sync.lock"
+LOCK_WAIT_SECONDS = 120.0
+
+
+def _try_lock(fd: int) -> bool:
+    if sys.platform == "win32":
+        import msvcrt
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    import fcntl
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+def _unlock(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+class SyncLock:
+    """持有期间 Skills Hub 主程序和 CLI 都不会改写副本。
+
+    锁文件打不开时只提示并继续，与 Rust 侧一致：辅助保护失效不能让同步整体不可用。
+    """
+
+    def __init__(self, db: Path):
+        self.path = db.with_name(LOCK_FILE)
+        self.fd: int | None = None
+        self.locked = False
+
+    def __enter__(self) -> "SyncLock":
+        try:
+            self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError as exc:
+            print(f"⚠ 无法打开同步锁 {self.path}：{exc}，继续执行", file=sys.stderr)
+            return self
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        announced = False
+        while not _try_lock(self.fd):
+            if time.monotonic() >= deadline:
+                os.close(self.fd)
+                self.fd = None
+                raise SystemExit("Skills Hub 正在同步，等待超时；请稍后重试")
+            if not announced:
+                announced = True
+                print("Skills Hub 正在同步，等待其完成…", file=sys.stderr)
+            time.sleep(0.2)
+        self.locked = True
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        if self.fd is None:
+            return
+        try:
+            if self.locked:
+                _unlock(self.fd)
+        finally:
+            os.close(self.fd)
+            self.fd = None
+
+
 # ---------------------------------------------------------------- 忽略规则（与 Rust 同口径）
 
 def load_ignore_patterns(root: Path) -> list[str]:
@@ -759,13 +836,21 @@ def main() -> int:
         return cmd_diff(connect(db), args.skill, db)
 
     conn = connect(db, writable=True)
-    if args.cmd == "pull":
-        return cmd_pull(conn, args.needle, args.dry_run, db, Path.home())
-    if args.cmd == "push":
-        return cmd_push(conn, args.needle, args.dry_run, db)
-    if args.cmd == "adopt":
-        return cmd_adopt(conn, args.skill, args.src, args.instance, args.dry_run, db)
-    return 1
+
+    def run() -> int:
+        if args.cmd == "pull":
+            return cmd_pull(conn, args.needle, args.dry_run, db, Path.home())
+        if args.cmd == "push":
+            return cmd_push(conn, args.needle, args.dry_run, db)
+        if args.cmd == "adopt":
+            return cmd_adopt(conn, args.skill, args.src, args.instance, args.dry_run, db)
+        return 1
+
+    # 预演只读不写，不需要和主程序抢锁。
+    if getattr(args, "dry_run", False):
+        return run()
+    with SyncLock(db):
+        return run()
 
 
 if __name__ == "__main__":

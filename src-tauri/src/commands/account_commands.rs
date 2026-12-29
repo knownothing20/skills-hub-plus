@@ -142,7 +142,7 @@ pub async fn set_account_skill(
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _mutation = lock_central_mutation()?;
-        let _sync = lock_peer_sync()?;
+        let _sync = lock_peer_sync(&store)?;
         let row = resolve_account(&store, &change.tool, &change.label, &change.user_id)?;
         let skill = store
             .get_skill_by_id(&change.skill_id)?

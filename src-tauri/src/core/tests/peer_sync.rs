@@ -800,3 +800,23 @@ fn event_confirmation_resets_after_a_revert_and_protects_incomplete_edits() {
     assert!(run().is_err());
     assert_eq!(read_body(&a), "change");
 }
+
+/// 锁文件必须挡住任何其它句柄（等同另一个进程：Windows 上 LockFileEx 按句柄、
+/// Unix 上 flock 按打开的文件描述互斥），释放后才能拿到。
+#[test]
+fn peer_sync_lock_excludes_other_processes_until_released() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = make_store(tmp.path());
+    let guard = crate::core::peer_sync::lock_peer_sync(&store).unwrap();
+    let other = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(tmp.path().join(crate::core::peer_sync::PEER_SYNC_LOCK_FILE))
+        .unwrap();
+    assert!(matches!(
+        other.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    drop(guard);
+    other.try_lock().unwrap();
+}

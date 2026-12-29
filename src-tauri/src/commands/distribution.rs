@@ -43,7 +43,7 @@ pub fn distribute(
     dry_run: bool,
 ) -> Result<serde_json::Value> {
     let _mutation = lock_central_mutation()?;
-    let _sync = lock_peer_sync()?;
+    let _sync = lock_peer_sync(store)?;
     installer::check_central(central)?;
     let source = direct_skill_child(central, name)?;
     let rows = store.list_skills()?;

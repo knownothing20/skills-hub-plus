@@ -309,10 +309,75 @@ pub fn reconcile_skill(
     })
 }
 
-pub(crate) fn lock_peer_sync() -> Result<std::sync::MutexGuard<'static, ()>> {
+/// 跨进程同步锁文件，和数据库放在同一目录。GUI、`skills-hub-cli` 与
+/// `tools/skill-hub-sync/sync.py` 读的是同一张库，所以三者都认这一个文件。
+pub(crate) const PEER_SYNC_LOCK_FILE: &str = "peer-sync.lock";
+/// 另一个进程持锁超过这个时间就放弃本轮，交给调用方的重试或下一轮巡检。
+const PEER_SYNC_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// 持有期间，本进程其它线程和其它 Skills Hub 进程都不会改写技能副本。
+/// 字段按声明顺序释放：先解文件锁，再放进程内互斥。
+pub(crate) struct PeerSyncGuard {
+    _file: Option<std::fs::File>,
+    _local: std::sync::MutexGuard<'static, ()>,
+}
+
+/// 进程内互斥 + 跨进程文件锁。
+///
+/// 进程内互斥必须先拿：同一进程对同一文件的第二个句柄再加锁会和自己冲突。
+/// 锁文件打不开或文件系统不支持加锁时只记日志并继续，保持旧行为，
+/// 不能因为辅助保护失效而让同步整体停摆。
+pub(crate) fn lock_peer_sync(store: &SkillStore) -> Result<PeerSyncGuard> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock()
-        .map_err(|_| anyhow::anyhow!("sync lock poisoned"))
+    let local = LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("sync lock poisoned"))?;
+    let path = store.db_path().with_file_name(PEER_SYNC_LOCK_FILE);
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(err) => {
+            log::warn!("[peer_sync] 无法打开同步锁 {}: {err}", path.display());
+            return Ok(PeerSyncGuard {
+                _file: None,
+                _local: local,
+            });
+        }
+    };
+    let deadline = std::time::Instant::now() + PEER_SYNC_LOCK_WAIT;
+    let mut waited = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => {
+                return Ok(PeerSyncGuard {
+                    _file: Some(file),
+                    _local: local,
+                })
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    anyhow::bail!("SYNC_BUSY|another Skills Hub process is syncing");
+                }
+                if !waited {
+                    waited = true;
+                    log::info!("[peer_sync] 另一个进程正在同步，等待其完成");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(std::fs::TryLockError::Error(err)) => {
+                log::warn!("[peer_sync] 同步锁不可用 {}: {err}", path.display());
+                return Ok(PeerSyncGuard {
+                    _file: None,
+                    _local: local,
+                });
+            }
+        }
+    }
 }
 
 fn reconcile_with_copy(
@@ -323,7 +388,7 @@ fn reconcile_with_copy(
 ) -> Result<ReconcileOutcome> {
     // CLI and GUI keep their existing confirmation policy. Consume old pending
     // evidence even on conflicts, unchanged inputs and failed reads.
-    let _guard = lock_peer_sync()?;
+    let _guard = lock_peer_sync(store)?;
     let previous = pending_slots()
         .lock()
         .map_err(|_| anyhow::anyhow!("pending lock poisoned"))?
@@ -914,7 +979,7 @@ pub(crate) fn snapshot_with_time(root: &Path) -> (String, u64) {
 /// 改完、收回母库」这个最常见的场景失效——副本之间对齐了，母库却还是旧的。
 /// 这正是 CLAUDE/Codex 里改完 skill 后母库不动的原因。
 pub fn adopt_from(store: &SkillStore, skill: &SkillRecord, source_path: &Path) -> Result<usize> {
-    let _guard = lock_peer_sync()?;
+    let _guard = lock_peer_sync(store)?;
     let targets = store.list_skill_targets(&skill.id)?;
     for t in &targets {
         if t.tool == super::bot_sync::TOOL {
