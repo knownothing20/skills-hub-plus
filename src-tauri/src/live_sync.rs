@@ -273,6 +273,69 @@ impl Index {
     }
 }
 
+/// Query the registry anyway this often, in case the probe misses a change.
+const REGISTRY_FORCED: Duration = Duration::from_secs(60);
+
+/// Cheap "has anyone written the registry?" check for the 5-second poll.
+///
+/// `PRAGMA data_version` changes whenever another connection (another thread of
+/// this app, the CLI or sync.py) commits, but only when read on one long-lived
+/// connection. It is read-only and holds no lock between statements, so backup
+/// restore can still copy over the database file. Any probe error reports a
+/// change, so a broken probe degrades to the old query-every-time behavior.
+struct RegistryProbe {
+    path: PathBuf,
+    conn: Option<rusqlite::Connection>,
+    version: Option<i64>,
+    next_forced: Option<Instant>,
+}
+
+impl RegistryProbe {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            conn: None,
+            version: None,
+            next_forced: None,
+        }
+    }
+
+    fn changed(&mut self, now: Instant) -> bool {
+        let current = self.read();
+        let forced = self.next_forced.is_none_or(|at| now >= at);
+        if forced {
+            self.next_forced = Some(now + REGISTRY_FORCED);
+        }
+        let changed = current.is_none() || current != self.version;
+        self.version = current;
+        forced || changed
+    }
+
+    fn read(&mut self) -> Option<i64> {
+        if self.conn.is_none() {
+            self.conn = rusqlite::Connection::open_with_flags(
+                &self.path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(|e| log::warn!("[live] registry probe unavailable: {e}"))
+            .ok();
+        }
+        match self
+            .conn
+            .as_ref()?
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+        {
+            Ok(version) => Some(version),
+            Err(e) => {
+                log::warn!("[live] registry probe failed: {e}");
+                self.conn = None;
+                None
+            }
+        }
+    }
+}
+
 /// Recursively watched roots that were themselves created, removed or renamed.
 /// Their watch handle may now point at a deleted or moved directory.
 fn replaced_roots(structural: &BTreeSet<PathBuf>, watching: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
@@ -597,6 +660,7 @@ fn run<R: tauri::Runtime>(
     let mut structural = BTreeSet::new();
     let mut next_audit = Instant::now();
     let mut next_registry_check = Instant::now();
+    let mut registry = RegistryProbe::new(store.db_path().to_path_buf());
     let mut membership = Vec::new();
     let mut central_scan = CentralScan::default();
     let mut confirm_at = None;
@@ -652,13 +716,16 @@ fn run<R: tauri::Runtime>(
         let mut changed = false;
         if now >= next_registry_check {
             next_registry_check = now + Duration::from_secs(5);
-            if let Ok(keys) = store.membership() {
-                changed = keys != membership;
-                membership = keys;
-            }
-            if !state.deferred.is_empty() && stale_copies::auto_refresh_stale_copies_enabled(&store)
-            {
-                state.release_deferred(&mut dirty);
+            if registry.changed(now) {
+                if let Ok(keys) = store.membership() {
+                    changed = keys != membership;
+                    membership = keys;
+                }
+                if !state.deferred.is_empty()
+                    && stale_copies::auto_refresh_stale_copies_enabled(&store)
+                {
+                    state.release_deferred(&mut dirty);
+                }
             }
         }
         let mut audit = now >= next_audit || lost || changed || full;
@@ -875,6 +942,25 @@ mod tests {
             },
             rx,
         )
+    }
+
+    #[test]
+    fn registry_probe_reports_other_connections_and_forces_a_periodic_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SkillStore::new(tmp.path().join("test.db"));
+        store.ensure_schema().unwrap();
+        let mut probe = RegistryProbe::new(store.db_path().to_path_buf());
+        let start = Instant::now();
+        assert!(probe.changed(start), "the first check always queries");
+        assert!(!probe.changed(start + Duration::from_secs(5)));
+        store.set_setting("probe_test", "1").unwrap();
+        assert!(probe.changed(start + Duration::from_secs(10)));
+        assert!(!probe.changed(start + Duration::from_secs(15)));
+        assert!(probe.changed(start + REGISTRY_FORCED));
+
+        let mut missing = RegistryProbe::new(tmp.path().join("missing").join("x.db"));
+        assert!(missing.changed(start));
+        assert!(missing.changed(start + Duration::from_secs(5)));
     }
 
     #[test]
