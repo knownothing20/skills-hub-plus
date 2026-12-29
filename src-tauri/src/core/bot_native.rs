@@ -48,11 +48,15 @@ pub fn verify_target(store: &SkillStore, t: &SkillTargetRecord) -> Result<()> {
         f.check()?;
     } else if orca::verify_root(root, &t.instance, &policy)? {
         ensure!(
-            skill.source_ref.as_deref().map(Path::new) == Some(path)
+            (skill.source_ref.as_deref().map(Path::new) == Some(path)
                 && store
                     .get_setting(&format!("local_adopted:{}", skill.id))?
                     .as_deref()
-                    == Some(t.id.as_str()),
+                    == Some(t.id.as_str()))
+                || store
+                    .get_setting(&format!("local_linked:{}", t.id))?
+                    .as_deref()
+                    == Some(t.target_path.as_str()),
             "Unbound Bot directory"
         );
     }

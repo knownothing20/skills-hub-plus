@@ -371,9 +371,25 @@ pub(super) fn scan_at(
 fn scan_sources(
     store: &SkillStore,
     home: &Path,
-    mut discovery: Discovery,
+    discovery: Discovery,
     requested: Option<&Path>,
 ) -> Result<Vec<LocalSkill>> {
+    let (mut result, names) = collect_sources(store, home, discovery)?;
+    finish(&mut result, names, requested);
+    Ok(result)
+}
+
+// Keep ambiguous ownership separate from name collisions. Only automatic
+// adoption can resolve a collision by verifying the entire public payload.
+pub(super) fn candidates_at(store: &SkillStore, home: &Path) -> Result<Vec<LocalSkill>> {
+    Ok(collect_sources(store, home, Discovery::load(store, home)?)?.0)
+}
+
+fn collect_sources(
+    store: &SkillStore,
+    home: &Path,
+    mut discovery: Discovery,
+) -> Result<(Vec<LocalSkill>, HashMap<String, usize>)> {
     let mut registered: HashSet<_> = store
         .list_all_skill_target_paths()?
         .into_iter()
@@ -415,8 +431,7 @@ fn scan_sources(
         let paths = plain_skill_dirs(&source.root);
         collect(&discovery, &mut source, paths, &mut registered, &mut result);
     }
-    finish(&mut result, names, requested);
-    Ok(result)
+    Ok((result, names))
 }
 
 fn collect(
@@ -483,6 +498,24 @@ fn finish(
         row.version = skill_metadata::version_from_frontmatter(&text);
     }
     result.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
+}
+
+// Bound the cheap collision prefilter as well as the inventory preview.
+pub(super) fn entry_bytes(path: &Path) -> Result<Vec<u8>> {
+    let file = path.join("SKILL.md");
+    anyhow::ensure!(
+        plain_directory(path) && regular_file(&file),
+        "INVALID_ENTRY"
+    );
+    let mut bytes = Vec::new();
+    fs::File::open(file)?
+        .take(super::peer_sync::MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= super::peer_sync::MAX_FILE_BYTES,
+        "OVERSIZED_ENTRY"
+    );
+    Ok(bytes)
 }
 
 fn header(path: &Path) -> Option<String> {

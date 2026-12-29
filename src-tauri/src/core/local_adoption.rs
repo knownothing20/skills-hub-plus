@@ -1,4 +1,4 @@
-//! Single-source adoption. Automatic registration is limited to stable Bot sources.
+//! Bind only verified source locations. Automatic discovery never distributes to absent peers.
 mod automatic;
 use super::{
     bot_sync, content_hash, installer,
@@ -15,7 +15,7 @@ use crate::commands::{
     sync_commands::{capture_enable_path_identity, enable_path_identity_matches},
 };
 use anyhow::{ensure, Context, Result};
-pub(crate) use automatic::BotScan;
+pub(crate) use automatic::OriginScan;
 use std::{fs, path::Path};
 use uuid::Uuid;
 
@@ -81,7 +81,7 @@ fn adopt_resolved(
     central: &Path,
     source: &LocalSkill,
 ) -> Result<()> {
-    publish_source(guard, store, central, source, None)
+    publish_source(guard, store, central, source, None, None)
 }
 
 fn publish_source(
@@ -90,6 +90,7 @@ fn publish_source(
     central: &Path,
     source: &LocalSkill,
     expected: Option<&str>,
+    existing: Option<&SkillRecord>,
 ) -> Result<()> {
     installer::check_central(central)?;
     let path = source.path.as_path();
@@ -101,21 +102,30 @@ fn publish_source(
         "LOCAL_CHANGED"
     );
     let live = safe_fs::direct_skill_child(central, name)?;
-    ensure!(
-        !source.conflict && !safe_fs::path_entry_exists(&live)?,
-        "LOCAL_CONFLICT"
-    );
-    let folded = name.to_lowercase();
-    for item in fs::read_dir(central)? {
+    ensure!(!source.conflict, "LOCAL_CONFLICT");
+    let id = if let Some(skill) = existing {
         ensure!(
-            item?.file_name().to_string_lossy().to_lowercase() != folded,
+            expected.is_some()
+                && skill.enabled
+                && skill.name == *name
+                && Path::new(&skill.central_path) == live,
             "LOCAL_CONFLICT"
         );
-    }
+        skill.id.clone()
+    } else {
+        ensure!(!safe_fs::path_entry_exists(&live)?, "LOCAL_CONFLICT");
+        let folded = name.to_lowercase();
+        for item in fs::read_dir(central)? {
+            ensure!(
+                item?.file_name().to_string_lossy().to_lowercase() != folded,
+                "LOCAL_CONFLICT"
+            );
+        }
+        Uuid::new_v4().to_string()
+    };
     let (declared, description) = installer::validate_real_skill_tree(path)?;
     ensure!(&declared == name, "LOCAL_NAME_MISMATCH");
     let original = capture_enable_path_identity(path)?;
-    let id = Uuid::new_v4().to_string();
     let now = now_ms();
     let mut target = SkillTargetRecord {
         id: Uuid::new_v4().to_string(),
@@ -160,7 +170,17 @@ fn publish_source(
         }
         _ => anyhow::bail!("LOCAL_CHANGED"),
     };
-    with_private_rules(guard, path, || {
+    if existing.is_some() {
+        let key = SkillStore::detached_key(&id, &target.tool, &target.instance);
+        ensure!(store.get_setting(&key)?.is_none(), "DETACHED_TARGET");
+        ensure!(
+            store
+                .get_skill_target_instance(&id, &target.tool, "global", None, &target.instance)?
+                .is_none(),
+            "TARGET_CHANGED"
+        );
+    }
+    let apply = || {
         let content = safe_content(path)?;
         if let Some(fingerprint) = expected {
             ensure!(
@@ -168,7 +188,7 @@ fn publish_source(
                 "LOCAL_CHANGED"
             );
         }
-        publish_copy(guard, path, central, &live, &content, || {
+        let commit = || {
             ensure!(
                 enable_path_identity_matches(path, &original)?,
                 "LOCAL_CHANGED"
@@ -189,6 +209,12 @@ fn publish_source(
                 safe_content(path)? == content && safe_content(&live)? == content,
                 "LOCAL_CHANGED"
             );
+            let binding = setting
+                .as_ref()
+                .map(|(k, old, v)| (k.as_str(), old.as_deref(), v.as_str()));
+            if existing.is_some() {
+                return store.add_bound_peer(None, &target, binding, &content);
+            }
             let skill = SkillRecord {
                 id,
                 name: name.clone(),
@@ -206,16 +232,21 @@ fn publish_source(
                 enabled: true,
                 status: "ok".into(),
             };
-            store.add_bound_peer(
-                Some(&skill),
-                &target,
-                setting
-                    .as_ref()
-                    .map(|(k, old, v)| (k.as_str(), old.as_deref(), v.as_str())),
-                &content,
-            )
-        })
-    })
+            store.add_bound_peer(Some(&skill), &target, binding, &content)
+        };
+        if existing.is_some() {
+            // No staging or copying on a link. The transaction compares the
+            // committed baseline once more before inserting the binding.
+            commit()
+        } else {
+            publish_copy(guard, path, central, &live, &content, commit)
+        }
+    };
+    if existing.is_some() && source.kind == "tool" && safe_content(path).is_ok() {
+        apply()
+    } else {
+        with_private_rules(guard, path, apply)
+    }
 }
 
 /// First copy and every subsequent peer reconciliation need the same exclusions.

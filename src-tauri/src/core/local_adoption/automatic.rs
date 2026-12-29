@@ -1,19 +1,21 @@
 use super::{
-    bot_sync, installer, local_inventory, peer_sync, publish_source, safe_fs, sync_engine,
-    verify_selection, LocalSkill, SkillStore,
+    bot_sync, installer, local_inventory, peer_sync, publish_source, safe_content, safe_fs,
+    sync_engine, LocalSkill, SkillRecord, SkillStore,
 };
 use anyhow::{ensure, Context, Result};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-// The path alone is insufficient: a Bot can be replaced while files are being
-// copied into its directory. A new identity or ignore policy restarts the timer.
+// A profile can change owner in place. A change to the account, provider,
+// rules or public payload restarts the stability interval.
 #[derive(PartialEq)]
 struct Observation {
+    kind: String,
     key: String,
+    identity: String,
     provider: String,
     rules: String,
     fingerprint: String,
@@ -21,7 +23,18 @@ struct Observation {
 
 impl Observation {
     fn read(source: &LocalSkill) -> Result<Self> {
+        ensure!(!source.conflict, "AMBIGUOUS_OWNER");
+        match source.kind.as_str() {
+            "account" => ensure!(!source.identity.is_empty(), "UNKNOWN_ACCOUNT"),
+            "bot" => ensure!(!source.key.is_empty(), "UNKNOWN_BOT"),
+            "tool" => {}
+            _ => anyhow::bail!("UNKNOWN_SOURCE"),
+        }
         let path = &source.path;
+        ensure!(
+            path.join("SKILL.md").symlink_metadata()?.len() <= peer_sync::MAX_FILE_BYTES,
+            "OVERSIZED_ENTRY"
+        );
         let (name, _) = installer::validate_real_skill_tree(path)?;
         ensure!(name == source.name, "LOCAL_NAME_MISMATCH");
         let rules = sync_engine::read_ignore_rules(path)?;
@@ -29,10 +42,12 @@ impl Observation {
         let content = peer_sync::checked_snapshot_with_rules(path, &private)?;
         ensure!(
             content.contains_key("SKILL.md") && content.len() <= peer_sync::MAX_FILES_PER_SKILL,
-            "INVALID_BOT_CONTENT"
+            "INVALID_LOCAL_CONTENT"
         );
         Ok(Self {
+            kind: source.kind.clone(),
             key: source.key.clone(),
+            identity: source.identity.clone(),
             provider: source.tool.clone(),
             rules,
             fingerprint: peer_sync::snapshot_fingerprint(&content),
@@ -40,12 +55,114 @@ impl Observation {
     }
 }
 
+type Candidates = BTreeMap<PathBuf, (LocalSkill, Observation)>;
+
+fn matching(
+    store: &SkillStore,
+    central: &Path,
+    rows: Vec<LocalSkill>,
+    existing: Option<&SkillRecord>,
+) -> Result<Candidates> {
+    let mut accepted = BTreeMap::new();
+    let mut slots = BTreeSet::new();
+    let mut expected = None;
+    let mut declared = None;
+    if let Some(skill) = existing {
+        let path = safe_fs::direct_skill_child(central, &skill.name)?;
+        ensure!(
+            skill.enabled && Path::new(&skill.central_path) == path,
+            "SKILL_CHANGED"
+        );
+        // Most collisions differ in SKILL.md. Avoid hashing their payloads on
+        // every event. A matching header alone is never enough to link.
+        let bytes = local_inventory::entry_bytes(&path)?;
+        if !rows
+            .iter()
+            .any(|row| local_inventory::entry_bytes(&row.path).is_ok_and(|b| b == bytes))
+        {
+            return Ok(accepted);
+        }
+        let content = safe_content(&path)?;
+        let baseline: BTreeMap<_, _> = store
+            .get_skill_baseline(&skill.id)?
+            .into_iter()
+            .map(|(rel, hash, size)| (rel, (hash, size)))
+            .collect();
+        ensure!(
+            content == baseline
+                || (baseline.is_empty() && store.list_skill_targets(&skill.id)?.is_empty()),
+            "BASELINE_CHANGED"
+        );
+        // Attaching while another active peer is edited would allow its
+        // pending update to silently replace the newly joined source.
+        for peer in store.list_skill_targets(&skill.id)? {
+            if peer.status != "disabled" {
+                crate::commands::verify_bound_target(store, &peer)?;
+                ensure!(
+                    safe_content(Path::new(&peer.target_path))? == content,
+                    "PEER_CHANGED"
+                );
+            }
+        }
+        expected = Some(peer_sync::snapshot_fingerprint(&content));
+        declared = Some(skill.name.clone());
+    }
+    for row in rows {
+        ensure!(
+            slots.insert((row.kind.clone(), row.tool.clone(), row.key.clone())),
+            "AMBIGUOUS_SLOT"
+        );
+        let sample = match Observation::read(&row) {
+            Ok(sample) => sample,
+            Err(_) if existing.is_some() => continue,
+            Err(err) => return Err(err),
+        };
+        if *declared.get_or_insert_with(|| row.name.clone()) != row.name
+            || *expected.get_or_insert_with(|| sample.fingerprint.clone()) != sample.fingerprint
+        {
+            // Without an authoritative library version, do not pick a winner.
+            ensure!(existing.is_some(), "LOCAL_CONFLICT");
+            continue;
+        }
+        accepted.insert(row.path.clone(), (row, sample));
+    }
+    Ok(accepted)
+}
+
+fn candidates(
+    store: &SkillStore,
+    home: &Path,
+    central: &Path,
+    only: Option<&str>,
+) -> Result<Candidates> {
+    let skills = store.list_skills()?;
+    let mut groups: BTreeMap<String, Vec<LocalSkill>> = BTreeMap::new();
+    for row in local_inventory::candidates_at(store, home)? {
+        let name = row.name.to_lowercase();
+        if only.is_none_or(|filter| filter == name) {
+            groups.entry(name).or_default().push(row);
+        }
+    }
+    let mut result = BTreeMap::new();
+    for (name, rows) in groups {
+        let mut matches = skills.iter().filter(|s| s.name.to_lowercase() == name);
+        let existing = matches.next();
+        if matches.next().is_none() {
+            match matching(store, central, rows, existing) {
+                Ok(group) => result.extend(group),
+                Err(err) => log::debug!("[live] local group skipped: {err:#}"),
+            }
+        }
+    }
+    Ok(result)
+}
+
 #[derive(Default)]
-pub(crate) struct BotScan {
+pub(crate) struct OriginScan {
     pending: BTreeMap<PathBuf, (Observation, Instant)>,
 }
 
-impl BotScan {
+impl OriginScan {
     pub(crate) fn waiting(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -69,31 +186,25 @@ impl BotScan {
         now: Instant,
         delay: Duration,
     ) -> Result<usize> {
-        let previous = std::mem::take(&mut self.pending);
         installer::check_central(central)?;
+        let rows = candidates(store, home, central, None)?;
+        let previous = std::mem::take(&mut self.pending);
         let mut added = 0;
-        // Scan all visible origins for collisions before restricting eligibility.
-        for row in local_inventory::scan_at(store, home, None)? {
-            if row.kind != "bot" || row.key.is_empty() || row.conflict {
-                continue;
-            }
-            let Ok(sample) = Observation::read(&row) else {
-                continue;
-            };
+        for (path, (row, sample)) in rows {
             let since = previous
-                .get(&row.path)
+                .get(&path)
                 .filter(|(last, _)| *last == sample)
                 .map_or(now, |(_, at)| *at);
             if now.duration_since(since) < delay {
-                self.pending.insert(row.path, (sample, since));
+                self.pending.insert(path, (sample, since));
                 continue;
             }
             match register(store, home, central, &row, &sample) {
                 Ok(()) => added += 1,
                 Err(err) if err.to_string().starts_with("SYNC_BUSY|") => {
-                    self.pending.insert(row.path, (sample, since));
+                    self.pending.insert(path, (sample, since));
                 }
-                Err(err) => log::warn!("[live] Bot registration skipped: {err:#}"),
+                Err(err) => log::warn!("[live] local registration skipped: {err:#}"),
             }
         }
         Ok(added)
@@ -107,26 +218,26 @@ fn register(
     row: &LocalSkill,
     sample: &Observation,
 ) -> Result<()> {
-    // Same lock order as manual adoption. Never grant another Bot or tool
-    // because it happens to have the same name or the same file contents.
     let _mutation = safe_fs::lock_central_mutation()?;
     let _bots = bot_sync::lock()?;
     let guard = peer_sync::try_lock_peer_sync(store)?;
-    let current = local_inventory::scan_at(store, home, Some(&row.path))?
-        .into_iter()
-        .next()
+    // Re-discover under the same locks as manual adoption: a sibling may
+    // have appeared, or an identical origin may just have seeded the library.
+    let name = row.name.to_lowercase();
+    let (current, checked) = candidates(store, home, central, Some(&name))?
+        .remove(&row.path)
         .context("LOCAL_SOURCE_CHANGED")?;
-    verify_selection(
+    ensure!(checked == *sample, "LOCAL_CHANGED");
+    let existing = store
+        .list_skills()?
+        .into_iter()
+        .find(|s| s.name.to_lowercase() == name);
+    publish_source(
+        &guard,
+        store,
+        central,
         &current,
-        &row.path,
-        "bot",
-        &row.tool,
-        &row.key,
-        &row.identity,
-    )?;
-    ensure!(
-        !current.conflict && Observation::read(&current)? == *sample,
-        "LOCAL_CHANGED"
-    );
-    publish_source(&guard, store, central, &current, Some(&sample.fingerprint))
+        Some(&sample.fingerprint),
+        existing.as_ref(),
+    )
 }

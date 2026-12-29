@@ -563,6 +563,13 @@ impl SkillStore {
                     params![format!("local_adopted:{id}"), record.id],
                 )?;
             }
+            if new_skill.is_none() && record.tool == super::bot_sync::TOOL {
+                // Authorize just this path, including an engine-specific Bot root.
+                tx.execute(
+                    "INSERT INTO settings(key,value) VALUES(?1,?2)",
+                    params![format!("local_linked:{}", record.id), record.target_path],
+                )?;
+            }
             let free: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM skills WHERE id=?1 AND enabled=1)
                  AND NOT EXISTS(SELECT 1 FROM skill_targets WHERE target_path=?2
@@ -1166,7 +1173,15 @@ impl SkillStore {
         instance: &str,
     ) -> Result<()> {
         self.with_conn(|conn| {
-            conn.execute(
+            let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+            if scope == "global" && project_path.is_none() {
+                tx.execute(
+                    "DELETE FROM settings WHERE key IN (SELECT 'local_linked:' || id FROM skill_targets
+                     WHERE skill_id=?1 AND tool=?2 AND scope='global' AND instance=?3)",
+                    params![skill_id, tool, instance],
+                )?;
+            }
+            let removed = tx.execute(
                 "DELETE FROM skill_targets
                  WHERE skill_id = ?1
                    AND tool = ?2
@@ -1175,8 +1190,18 @@ impl SkillStore {
                    AND instance = ?5",
                 params![skill_id, tool, scope, project_path, instance],
             )?;
+            // A later rescan must not undo an explicit withdrawal.
+            if removed > 0 && scope == "global" && project_path.is_none() {
+                tx.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?1,'1')",
+                    [Self::detached_key(skill_id, tool, instance)])?;
+            }
+            tx.commit()?;
             Ok(())
         })
+    }
+
+    pub(super) fn detached_key(id: &str, tool: &str, instance: &str) -> String {
+        format!("local_detached:{id}:{}:{tool}:{instance}", tool.len())
     }
 
     pub fn update_skill_target_status(

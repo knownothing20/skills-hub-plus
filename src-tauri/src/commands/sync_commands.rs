@@ -266,7 +266,7 @@ pub(super) fn auto_reconcile_skill_targets_locked(
     let mut reconciled_count = 0;
 
     for skill in &skills {
-        if independent.contains(&skill.id) {
+        if !skill.enabled || independent.contains(&skill.id) {
             continue;
         }
         if let Some(fid) = filter_skill_id {
@@ -279,6 +279,7 @@ pub(super) fn auto_reconcile_skill_targets_locked(
             continue;
         }
 
+        let peers = store.list_skill_targets(&skill.id)?;
         let central_ignore_path = central_path.join(".skillignore");
         let central_ignore_content = std::fs::read_to_string(&central_ignore_path).ok();
 
@@ -328,7 +329,20 @@ pub(super) fn auto_reconcile_skill_targets_locked(
 
             for inst in instances {
                 let target_path = std::path::Path::new(&inst.path).join(&skill.name);
-                if !target_path.exists() {
+                // Unregistered copies belong to the stable discovery pipeline.
+                // Do not even merge ignore rules into an unverified origin.
+                let Some(peer) = peers.iter().find(|t| {
+                    t.scope == "global"
+                        && t.tool == tool_key
+                        && t.instance == inst.instance
+                        && t.status != "disabled"
+                        && std::path::Path::new(&t.target_path) == target_path
+                }) else {
+                    continue;
+                };
+                if !target_path.is_dir()
+                    || crate::commands::verify_bound_target(store, peer).is_err()
+                {
                     continue;
                 }
 

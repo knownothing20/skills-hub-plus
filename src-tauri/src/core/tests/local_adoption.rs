@@ -184,9 +184,9 @@ const DELAY: Duration = Duration::from_secs(2);
 fn automatic_bot_registration_waits_for_payload_and_rechecks_under_lock() -> Result<()> {
     let (tmp, store, central, source) = fixture()?;
     let home = tmp.path();
-    let mut scan = BotScan::default();
+    let mut scan = OriginScan::default();
     let start = Instant::now();
-    let observe = |scan: &mut BotScan, step| {
+    let observe = |scan: &mut OriginScan, step| {
         scan.observe_at(&store, home, &central, start + DELAY * step, DELAY)
     };
     assert_eq!(observe(&mut scan, 0)?, 0);
@@ -233,9 +233,9 @@ fn automatic_bot_registration_waits_for_payload_and_rechecks_under_lock() -> Res
 fn replaced_bot_name_collision_and_ignored_sources_cancel_confirmation() -> Result<()> {
     let (tmp, store, central, source) = fixture()?;
     let home = tmp.path();
-    let mut scan = BotScan::default();
+    let mut scan = OriginScan::default();
     let start = Instant::now();
-    let observe = |scan: &mut BotScan, step| {
+    let observe = |scan: &mut OriginScan, step| {
         scan.observe_at(&store, home, &central, start + DELAY * step, DELAY)
     };
     assert_eq!(observe(&mut scan, 0)?, 0);
@@ -265,7 +265,7 @@ fn replaced_bot_name_collision_and_ignored_sources_cancel_confirmation() -> Resu
 }
 
 #[test]
-fn registered_non_orca_bot_uses_only_its_own_folder_and_skips_accounts() -> Result<()> {
+fn registered_bot_and_account_keep_independent_bindings() -> Result<()> {
     use managed_folders::{register, Kind, Registration};
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();
@@ -298,24 +298,179 @@ fn registered_non_orca_bot_uses_only_its_own_folder_and_skips_accounts() -> Resu
     let bad = original.root.join("bad");
     fs::create_dir(&bad)?;
     fs::copy(original.root.join("native/SKILL.md"), bad.join("SKILL.md"))?;
-    let mut scan = BotScan::default();
+    let mut scan = OriginScan::default();
     let start = Instant::now();
     assert_eq!(scan.observe_at(&store, home, &central, start, DELAY)?, 0);
     assert_eq!(
         scan.observe_at(&store, home, &central, start + DELAY, DELAY)?,
-        1
+        2
     );
     assert!(!scan.waiting());
-    assert!(!central.join("account").exists());
+    assert!(central.join("account/SKILL.md").is_file());
     assert!(!bad.join(".skillignore").exists());
     assert!(!other.root.join("native").exists());
-    assert!(!other.root.join("account/.skillignore").exists());
+    assert!(!original.root.join("account").exists());
     let skills = store.list_skills()?;
-    assert_eq!(skills.len(), 1);
-    assert_eq!(skills[0].name, "native");
-    let targets = store.list_skill_targets(&skills[0].id)?;
+    assert_eq!(skills.len(), 2);
+    let account = skills.iter().find(|s| s.name == "account").unwrap();
+    let targets = store.list_skill_targets(&account.id)?;
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].tool, other.key);
+    assert_eq!(
+        store.get_setting(&binding(&targets[0].id))?,
+        Some(other.key)
+    );
+    let native = skills.iter().find(|s| s.name == "native").unwrap();
+    let targets = store.list_skill_targets(&native.id)?;
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].instance, original.key);
     bot_sync::verify_target(&store, &targets[0])?;
+    Ok(())
+}
+
+fn custom_origin(store: &SkillStore, home: &Path, source: &Path) -> Result<PathBuf> {
+    use crate::core::tool_adapters::{save_tool_config, CustomToolConfig, ToolConfig};
+    let root = home.join("editor/skills");
+    let path = root.join("example");
+    fs::create_dir_all(&path)?;
+    for file in ["SKILL.md", "shared"] {
+        fs::copy(source.join(file), path.join(file))?;
+    }
+    save_tool_config(
+        store,
+        ToolConfig {
+            custom_tools: vec![CustomToolConfig {
+                key: "editor".into(),
+                label: "Editor".into(),
+                avatar: None,
+                skills_dir: root.to_str().unwrap().into(),
+                project_skills_dir: None,
+                sync_mode: Default::default(),
+                enabled: true,
+            }],
+            ..Default::default()
+        },
+    )?;
+    Ok(path)
+}
+
+#[test]
+fn identical_new_tool_bot_and_account_have_one_library_and_three_origins() -> Result<()> {
+    let (tmp, store, central, source) = fixture()?;
+    let home = tmp.path();
+    let tool = custom_origin(&store, home, &source.path)?;
+    let root = home.join("profile/skills");
+    let account = root.join("example");
+    fs::create_dir_all(&account)?;
+    for file in ["SKILL.md", "shared"] {
+        fs::copy(tool.join(file), account.join(file))?;
+    }
+    fs::write(account.join(".env"), "local account")?;
+    let folder = managed_folders::register(
+        &store,
+        &central,
+        managed_folders::Registration {
+            kind: managed_folders::Kind::Account,
+            provider: "Example".into(),
+            name: "profile".into(),
+            root,
+        },
+    )?;
+    let mut scan = OriginScan::default();
+    let start = Instant::now();
+    let mut observe = |step| scan.observe_at(&store, home, &central, start + DELAY * step, DELAY);
+    assert_eq!(observe(0)?, 0);
+    assert_eq!(observe(1)?, 3);
+    assert_eq!(observe(2)?, 0);
+    let skills = store.list_skills()?;
+    assert_eq!(skills.len(), 1);
+    let skill = &skills[0];
+    let peers = store.list_skill_targets(&skill.id)?;
+    assert_eq!(peers.len(), 3);
+    for t in &peers {
+        crate::commands::verify_bound_target(&store, t)?;
+    }
+    let profile = peers.iter().find(|t| t.tool == folder.key).unwrap();
+    assert_eq!(store.get_setting(&binding(&profile.id))?, Some(folder.key));
+    assert!(!central.join("example/.env").exists());
+    assert!(!tool.join(".env").exists());
+    fs::write(tool.join("shared"), "edit")?;
+    peer_sync::reconcile_skill(&store, skill, false)?;
+    for path in [&account, &source.path, &central.join("example")] {
+        assert_eq!(fs::read_to_string(path.join("shared"))?, "edit");
+    }
+    assert_eq!(fs::read_to_string(account.join(".env"))?, "local account");
+    assert_eq!(fs::read_to_string(source.path.join(".env"))?, "private");
+    store.delete_skill_target_instance(&skill.id, "editor", "global", None, "")?;
+    assert_eq!(observe(3)?, 0);
+    assert_eq!(observe(4)?, 0);
+    assert_eq!(store.list_skill_targets(&skill.id)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn conflicting_payloads_are_never_merged_even_with_identical_headers() -> Result<()> {
+    let (tmp, store, central, source) = fixture()?;
+    let home = tmp.path();
+    let tool = custom_origin(&store, home, &source.path)?;
+    fs::write(tool.join("shared"), "other")?;
+    let mut scan = OriginScan::default();
+    let start = Instant::now();
+    let mut observe = |step| scan.observe_at(&store, home, &central, start + DELAY * step, DELAY);
+    assert_eq!(observe(0)?, 0);
+    assert_eq!(observe(1)?, 0);
+    assert!(!central.join("example").exists());
+    assert!(!tool.join(".skillignore").exists());
+    let parked = home.join("parked");
+    fs::rename(&source.path, &parked)?;
+    assert_eq!(observe(2)?, 0);
+    assert_eq!(observe(3)?, 1);
+    fs::rename(parked, &source.path)?;
+    assert_eq!(observe(4)?, 0);
+    assert_eq!(observe(5)?, 0);
+    assert_eq!(fs::read_to_string(central.join("example/shared"))?, "other");
+    assert_eq!(fs::read_to_string(source.path.join("shared"))?, "first");
+    assert_eq!(
+        fs::read_to_string(source.path.join(".skillignore"))?,
+        "# original\nnotes/"
+    );
+    fs::write(source.path.join("shared"), "other")?;
+    assert_eq!(observe(6)?, 0);
+    assert_eq!(observe(7)?, 1);
+    let skill = store.list_skills()?.remove(0);
+    let peers = store.list_skill_targets(&skill.id)?;
+    assert_eq!(peers.len(), 2);
+    let bot = peers.iter().find(|t| t.tool == bot_sync::TOOL).unwrap();
+    bot_sync::verify_target(&store, bot)?;
+    assert_eq!(Path::new(&bot.target_path), source.path);
+    assert!(!home.join(".orca/bots/bot/skills/example").exists());
+    Ok(())
+}
+
+#[test]
+fn changed_peer_or_disabled_source_prevents_link_without_rule_writes() -> Result<()> {
+    use crate::core::tool_adapters::{load_tool_config, save_tool_config};
+    let (tmp, store, central, source) = fixture()?;
+    let home = tmp.path();
+    let mut scan = OriginScan::default();
+    let start = Instant::now();
+    let mut observe = |step| scan.observe_at(&store, home, &central, start + DELAY * step, DELAY);
+    assert_eq!(observe(0)?, 0);
+    assert_eq!(observe(1)?, 1);
+    let tool = custom_origin(&store, home, &source.path)?;
+    assert_eq!(observe(2)?, 0);
+    fs::write(source.path.join("shared"), "pending")?;
+    assert_eq!(observe(3)?, 0);
+    fs::write(source.path.join("shared"), "first")?;
+    assert_eq!(observe(4)?, 0);
+    let mut config = load_tool_config(&store)?;
+    config.custom_tools[0].enabled = false;
+    save_tool_config(&store, config)?;
+    assert_eq!(observe(5)?, 0);
+    assert_eq!(observe(6)?, 0);
+    assert!(!tool.join(".skillignore").exists());
+    assert_eq!(fs::read_to_string(tool.join("shared"))?, "first");
+    let skill = store.list_skills()?.remove(0);
+    assert_eq!(store.list_skill_targets(&skill.id)?.len(), 1);
     Ok(())
 }

@@ -229,6 +229,10 @@ pub(super) fn adoption_policy(
     let raw = store.get_setting(KEY)?;
     let mut policy: Policy = serde_json::from_str(raw.as_deref().unwrap_or("{}"))?;
     ensure!(permits_adoption(&policy, key), "LEGACY_BOT_ASSIGNMENT");
+    ensure!(
+        !policy.bots.get(key).is_some_and(|r| r.exclude.contains(id)),
+        "BOT_EXCLUDED"
+    );
     if let Some(folder) = managed_folders::load(store)?
         .into_iter()
         .find(|f| f.kind == Kind::Bot && f.key == key)

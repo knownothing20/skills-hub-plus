@@ -142,11 +142,13 @@ From our [competitor research](docs/research-competitors-2026-10.md) (skills-man
 
 ## Managing bots and accounts
 
-Open **Bot Management** or **Multi-account Management** from the library. Orca bots and Doubao Work profiles are discovered automatically. For another app, register the app name, a bot or account name and its existing, dedicated local Skills folder. Registration alone assigns nothing.
+Open **Bot Management** or **Multi-account Management** from the library. Orca bots and Doubao Work profiles are discovered automatically. For another app, register the app name, a bot or account name and its existing, dedicated local Skills folder. Discovery only binds locations that already contain a Skill. It never installs a newly discovered Skill in an empty location.
 
-- Bots receive lightweight `hub-*/SKILL.md` references. The app must support reading the referenced local files. Each bot can follow the cross-app shared list, opt out of individual entries or receive separate assignments.
+- Native Bot folders participate in peer sync. Existing legacy references keep their original policy. Each bot can follow the cross-app shared list, opt out of individual entries or receive separate assignments.
 - Accounts receive independent copies through peer sync. A manual registration identifies a directory, not a login. Never reuse one folder for multiple identities.
 - Remove assignments and leave shared lists before unregistering. Unregistering keeps the directory. A missing or replaced directory is skipped until its identity can be verified.
+
+The background service scans enabled tools, bots and accounts on startup, when discovery paths change and during periodic audits. Two stable observations are required. Identical public files under the same name share one library record. An existing record must also match its sync baseline. If a name is new and copies disagree, all copies stay local. With an established library version, only matching copies can join. Ignored sources, ambiguous ownership, unverified accounts and explicit withdrawals are respected. Private data stays in its original directory.
 
 ## Reading the skill list
 
