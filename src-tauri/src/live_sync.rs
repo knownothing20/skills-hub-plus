@@ -6,7 +6,7 @@ use crate::core::{
     skill_store::{SkillRecord, SkillStore},
     stale_copies,
 };
-use notify::{Event, EventKind, RecursiveMode, Watcher};
+use notify::{event::ModifyKind, Event, EventKind, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -154,7 +154,11 @@ fn key(path: &Path) -> String {
 #[derive(Default)]
 struct Index {
     paths: BTreeMap<String, (PathBuf, String)>,
+    /// Watched recursively.
     roots: BTreeSet<PathBuf>,
+    /// Parents of peers that are watched directly, watched non-recursively so
+    /// deleting, recreating or renaming the peer directory is still reported.
+    anchors: BTreeSet<PathBuf>,
     discovery: BTreeSet<String>,
 }
 
@@ -190,22 +194,43 @@ impl Index {
                 .map(|t| PathBuf::from(&t.target_path))
                 .chain(std::iter::once(PathBuf::from(&skill.central_path)));
             for path in paths.filter(|p| p.is_absolute()) {
-                // Watch skill roots, never entire drives or unrelated project parents.
-                if let Some(parent) = path.parent() {
-                    if index.discovery.contains(&key(parent))
-                        || path == Path::new(&skill.central_path)
-                    {
-                        if parent.parent().is_some() && parent.is_dir() {
-                            index.roots.insert(parent.to_owned());
-                        }
-                    } else if path.is_dir() && !index.roots.contains(parent) {
-                        index.roots.insert(path.clone());
-                    }
-                }
+                let central = path == Path::new(&skill.central_path);
+                index.add_peer(&path, central);
                 index.paths.insert(key(&path), (path, skill.id.clone()));
             }
         }
         Ok(index)
+    }
+
+    /// Watch skill roots, never entire drives or unrelated project parents.
+    fn add_peer(&mut self, path: &Path, central: bool) {
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        if self.discovery.contains(&key(parent)) || central {
+            if parent.parent().is_some() && parent.is_dir() {
+                self.roots.insert(parent.to_owned());
+            }
+            return;
+        }
+        // A recursive watch attached to the peer itself dies when a tool deletes
+        // and recreates or renames the whole directory. The parent reports that;
+        // watched non-recursively it stays bounded even for a project or home dir.
+        if parent.parent().is_some() && parent.is_dir() {
+            self.anchors.insert(parent.to_owned());
+        }
+        if path.is_dir() && !self.roots.contains(parent) {
+            self.roots.insert(path.to_owned());
+        }
+    }
+
+    /// Anchors already inside a recursively watched root add nothing.
+    fn uncovered_anchors(&self) -> BTreeSet<PathBuf> {
+        self.anchors
+            .iter()
+            .filter(|a| !self.roots.iter().any(|r| a.starts_with(r)))
+            .cloned()
+            .collect()
     }
 
     fn classify(&self, path: &Path, dirty: &mut BTreeSet<String>) -> bool {
@@ -246,6 +271,17 @@ impl Index {
         }
         false
     }
+}
+
+/// Recursively watched roots that were themselves created, removed or renamed.
+/// Their watch handle may now point at a deleted or moved directory.
+fn replaced_roots(structural: &BTreeSet<PathBuf>, watching: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
+    let changed: BTreeSet<String> = structural.iter().map(|p| key(p)).collect();
+    watching
+        .iter()
+        .filter(|root| changed.contains(&key(root)))
+        .cloned()
+        .collect()
 }
 
 // Audit stamps are invalidation hints only. Actual decisions always compare
@@ -523,10 +559,13 @@ fn run<R: tauri::Runtime>(
         .inner()
         .clone();
     let mut watching = BTreeSet::new();
+    let mut anchored = BTreeSet::new();
     let mut state = State::default();
     let mut index = Index::default();
     let mut dirty = BTreeSet::new();
     let mut events = BTreeSet::new();
+    // Paths created, removed or renamed in the current batch.
+    let mut structural = BTreeSet::new();
     let mut next_audit = Instant::now();
     let mut next_registry_check = Instant::now();
     let mut membership = Vec::new();
@@ -546,6 +585,14 @@ fn run<R: tauri::Runtime>(
         match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(Msg::Fs(event)) => {
                 if events.len() < 1024 {
+                    if matches!(
+                        event.kind,
+                        EventKind::Create(_)
+                            | EventKind::Remove(_)
+                            | EventKind::Modify(ModifyKind::Name(_))
+                    ) {
+                        structural.extend(event.paths.iter().cloned());
+                    }
                     events.extend(event.paths);
                 } else {
                     overflow.store(true, Ordering::Relaxed);
@@ -589,6 +636,18 @@ fn run<R: tauri::Runtime>(
         }
         if flush {
             flush_at = None;
+            let replaced = replaced_roots(&std::mem::take(&mut structural), &watching);
+            if let Some(ref mut w) = watcher {
+                for root in replaced {
+                    let _ = w.unwatch(&root);
+                    watching.remove(&root);
+                    // Still missing: the parent anchor reports the recreation.
+                    if root.is_dir() && w.watch(&root, RecursiveMode::Recursive).is_ok() {
+                        watching.insert(root.clone());
+                    }
+                    log::info!("[live] re-attached watcher: {}", root.display());
+                }
+            }
             for path in std::mem::take(&mut events) {
                 discovery |= index.classify(&path, &mut dirty);
             }
@@ -652,6 +711,18 @@ fn run<R: tauri::Runtime>(
                         watching.insert(path.clone());
                     }
                 }
+                let anchors = index.uncovered_anchors();
+                for path in anchored.difference(&anchors) {
+                    let _ = w.unwatch(path);
+                }
+                anchored.retain(|p| anchors.contains(p));
+                for path in &anchors {
+                    if !anchored.contains(path)
+                        && w.watch(path, RecursiveMode::NonRecursive).is_ok()
+                    {
+                        anchored.insert(path.clone());
+                    }
+                }
             }
             if let Err(e) = state.discover(&app, &store, &sources) {
                 log::warn!("Discovery failed: {e}");
@@ -671,7 +742,10 @@ fn run<R: tauri::Runtime>(
                 dirty.extend(paused);
             }
             next_audit = now
-                + if watcher.is_some() && watching.len() == index.roots.len() {
+                + if watcher.is_some()
+                    && watching.len() == index.roots.len()
+                    && anchored.len() == index.uncovered_anchors().len()
+                {
                     AUDIT
                 } else {
                     Duration::from_secs(60)
@@ -767,6 +841,40 @@ mod tests {
             },
             rx,
         )
+    }
+
+    #[test]
+    fn directly_watched_peers_get_a_bounded_parent_anchor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tool = tmp.path().join("tool").join("skills");
+        let peer = tool.join("demo");
+        std::fs::create_dir_all(&peer).unwrap();
+        let missing = tool.join("gone");
+        let discovered_root = tmp.path().join("discovered");
+        let discovered = discovered_root.join("demo");
+        std::fs::create_dir_all(&discovered).unwrap();
+        let mut index = Index::default();
+        index.discovery.insert(key(&discovered_root));
+        index.add_peer(&peer, false);
+        index.add_peer(&missing, false);
+        index.add_peer(&discovered, false);
+        assert!(index.roots.contains(&peer));
+        assert!(!index.roots.contains(&missing));
+        assert!(index.roots.contains(&discovered_root));
+        // One non-recursive anchor covers both peers, so recreating the missing
+        // one is reported too. Discovery roots are already watched recursively.
+        assert_eq!(index.uncovered_anchors(), BTreeSet::from([tool.clone()]));
+        index.roots.insert(tmp.path().join("tool"));
+        assert!(index.uncovered_anchors().is_empty());
+    }
+
+    #[test]
+    fn only_structural_changes_of_a_watched_root_trigger_rewatch() {
+        let root = PathBuf::from("/skills/demo");
+        let watching = BTreeSet::from([root.clone(), PathBuf::from("/skills/other")]);
+        let structural = BTreeSet::from([root.clone(), PathBuf::from("/skills/demo/SKILL.md")]);
+        assert_eq!(replaced_roots(&structural, &watching), vec![root]);
+        assert!(replaced_roots(&BTreeSet::new(), &watching).is_empty());
     }
 
     #[test]
