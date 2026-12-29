@@ -332,8 +332,37 @@ struct State {
     retry: BTreeSet<String>,
     failed: BTreeSet<String>,
     candidates: Vec<(String, PathBuf)>,
+    /// Changed while the app was closed, found with auto refresh off. Held for
+    /// the user instead of dropped: the audit has already stamped them, so a
+    /// dropped id would never look changed again.
+    deferred: BTreeSet<String>,
 }
 impl State {
+    fn hold_startup_changes(&mut self, dirty: &mut BTreeSet<String>) {
+        if !dirty.is_empty() {
+            log::info!(
+                "[live] auto refresh off: holding {} skills changed while closed",
+                dirty.len()
+            );
+        }
+        self.deferred.append(dirty);
+    }
+
+    /// Ids about to be synced for another reason are no longer held.
+    fn forget_deferred(&mut self, dirty: &BTreeSet<String>) {
+        self.deferred.retain(|id| !dirty.contains(id));
+    }
+
+    fn release_deferred(&mut self, dirty: &mut BTreeSet<String>) {
+        if !self.deferred.is_empty() {
+            log::info!(
+                "[live] auto refresh on: rechecking {} held skills",
+                self.deferred.len()
+            );
+        }
+        dirty.append(&mut self.deferred);
+    }
+
     // Only skip startup work for a previously clean *whole* peer set.
     // No snapshot from disk is ever used to choose the winning copy.
     fn fingerprint(&self, index: &Index, id: &str) -> Option<u64> {
@@ -627,6 +656,10 @@ fn run<R: tauri::Runtime>(
                 changed = keys != membership;
                 membership = keys;
             }
+            if !state.deferred.is_empty() && stale_copies::auto_refresh_stale_copies_enabled(&store)
+            {
+                state.release_deferred(&mut dirty);
+            }
         }
         let mut audit = now >= next_audit || lost || changed || full;
         let mut discovery = audit || confirm_at.is_some_and(|at| now >= at);
@@ -766,9 +799,10 @@ fn run<R: tauri::Runtime>(
         }
         // An explicit request is the user's go-ahead even with auto refresh off.
         if initial && !full && !stale_copies::auto_refresh_stale_copies_enabled(&store) {
-            dirty.clear();
+            state.hold_startup_changes(&mut dirty);
         }
         initial = false;
+        state.forget_deferred(&dirty);
         let refresh_bots = audit || discovery || !dirty.is_empty();
         let ran = !dirty.is_empty();
         if !dirty.is_empty() {
@@ -841,6 +875,22 @@ mod tests {
             },
             rx,
         )
+    }
+
+    #[test]
+    fn startup_changes_with_auto_refresh_off_are_held_not_dropped() {
+        let mut state = State::default();
+        let mut dirty = ids(&["a", "b", "c"]);
+        state.hold_startup_changes(&mut dirty);
+        assert!(dirty.is_empty());
+        assert_eq!(state.deferred, ids(&["a", "b", "c"]));
+        // A later edit to a held skill syncs it the normal way.
+        state.forget_deferred(&ids(&["b"]));
+        assert_eq!(state.deferred, ids(&["a", "c"]));
+        // Turning auto refresh back on rechecks the rest.
+        state.release_deferred(&mut dirty);
+        assert_eq!(dirty, ids(&["a", "c"]));
+        assert!(state.deferred.is_empty());
     }
 
     #[test]
