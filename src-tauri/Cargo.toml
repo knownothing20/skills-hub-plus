@@ -32,7 +32,7 @@ serde = { version = "1.0", features = ["derive"] }
 base64 = "0.22"
 quick-xml = "0.38"
 log = "0.4"
-tauri = { version = "2.9.5", features = ["tray-icon", "image-png", "test", "devtools"] }
+tauri = { version = "2.9.5", features = ["tray-icon", "image-png", "devtools"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-log = "2"
 tauri-plugin-opener = "2"
@@ -66,6 +66,8 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 mockito = "1"
+# `tauri::test::mock_app()` 只在单元测试里用，不进正式包。
+tauri = { version = "2.9.5", features = ["test"] }
 
 [profile.release]
 opt-level = "z"
