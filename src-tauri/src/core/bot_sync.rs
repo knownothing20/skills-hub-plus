@@ -14,6 +14,7 @@ use super::{
     skill_store::{SkillRecord, SkillStore},
 };
 use anyhow::{ensure, Context, Result};
+pub(crate) use orca::bot_folder;
 pub(super) use orca::watch_bot_roots;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -134,14 +135,19 @@ enum SourceKind {
     Directory(Folder),
 }
 
-type Discovery = fn(&Path, &Policy) -> Result<(Vec<Bot>, usize)>;
+type Discovery = fn(&Path, &Policy, Option<&Set<String>>) -> Result<(Vec<Bot>, usize)>;
 const PROVIDERS: &[Discovery] = &[orca::discover];
 
-fn discover(store: &SkillStore, home: &Path, policy: &Policy) -> Result<(Vec<Bot>, usize)> {
+fn discover(
+    store: &SkillStore,
+    home: &Path,
+    policy: &Policy,
+    keys: Option<&Set<String>>,
+) -> Result<(Vec<Bot>, usize)> {
     let mut bots = vec![];
     let mut skipped = 0;
     for provider in PROVIDERS {
-        match provider(home, policy) {
+        match provider(home, policy, keys) {
             Ok((found, n)) => {
                 bots.extend(found);
                 skipped += n;
@@ -154,16 +160,20 @@ fn discover(store: &SkillStore, home: &Path, policy: &Policy) -> Result<(Vec<Bot
     }
     for folder in managed_folders::load(store)?
         .into_iter()
-        .filter(|f| f.kind == Kind::Bot)
+        .filter(|f| f.kind == Kind::Bot && keys.is_none_or(|keys| keys.contains(&f.key)))
     {
         if folder.check().is_err() {
             skipped += 1;
             continue;
         }
-        let local = super::local_inventory::plain_skill_dirs(&folder.root)
-            .into_iter()
-            .filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), path)))
-            .collect();
+        let local = if keys.is_none() {
+            super::local_inventory::plain_skill_dirs(&folder.root)
+                .into_iter()
+                .filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), path)))
+                .collect()
+        } else {
+            Map::new()
+        };
         bots.push(Bot {
             native: false,
             key: folder.key.clone(),
@@ -191,7 +201,7 @@ fn discover(store: &SkillStore, home: &Path, policy: &Policy) -> Result<(Vec<Bot
 pub(super) fn inventory_bots(store: &SkillStore, home: &Path) -> Result<Vec<Bot>> {
     let raw = store.get_setting(KEY)?;
     let policy = serde_json::from_str(raw.as_deref().unwrap_or("{}"))?;
-    let (mut bots, _) = discover(store, home, &policy)?;
+    let (mut bots, _) = discover(store, home, &policy, None)?;
     for bot in &mut bots {
         bot.native = permits_adoption(&policy, &bot.key);
         if let Some(owned) = policy.owned.get(&bot.key) {
@@ -373,12 +383,47 @@ fn descriptor(
     Ok((text, version))
 }
 
-fn catalog(store: &SkillStore, home: &Path, manual: bool) -> Result<Vec<Source>> {
-    let central = store
+fn central_path(store: &SkillStore) -> Result<PathBuf> {
+    Ok(store
         .get_setting("central_repo_path")?
         .filter(|p| !p.trim().is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(central_repo::app_install_skills_dir);
+        .unwrap_or_else(central_repo::app_install_skills_dir))
+}
+
+fn source(
+    skill: SkillRecord,
+    central: &Path,
+    baseline: Option<&String>,
+    codex: Option<&Path>,
+    manual: bool,
+) -> Source {
+    let (entry, version) = match descriptor(baseline, central, &skill, codex, false) {
+        Ok((text, v)) => (Some(text), v),
+        Err(_) => (None, None),
+    };
+    let folder_entry = if manual {
+        descriptor(baseline, central, &skill, None, true)
+            .ok()
+            .map(|v| v.0)
+    } else {
+        None
+    };
+    Source {
+        folder_ready: folder_entry.is_some(),
+        folder_entry,
+        enabled: skill.enabled,
+        id: skill.id,
+        name: skill.name,
+        codex: codex.is_some(),
+        ready: entry.is_some(),
+        entry,
+        version,
+    }
+}
+
+fn catalog(store: &SkillStore, home: &Path, manual: bool) -> Result<Vec<Source>> {
+    let central = central_path(store)?;
     let codex: Set<_> = store
         .list_skill_targets_by_tool("codex")?
         .into_iter()
@@ -390,34 +435,14 @@ fn catalog(store: &SkillStore, home: &Path, manual: bool) -> Result<Vec<Source>>
     for s in store.list_skills()? {
         let path = home.join(".codex/skills").join(&s.name);
         let linked = codex.contains(&(s.id.clone(), path.clone()));
-        let (entry, version) = match descriptor(
-            hashes.get(&s.id),
+        let baseline = hashes.get(&s.id);
+        list.push(source(
+            s,
             &central,
-            &s,
+            baseline,
             linked.then_some(path.as_path()),
-            false,
-        ) {
-            Ok((text, v)) => (Some(text), v),
-            Err(_) => (None, None),
-        };
-        let folder_entry = if manual {
-            descriptor(hashes.get(&s.id), &central, &s, None, true)
-                .ok()
-                .map(|v| v.0)
-        } else {
-            None
-        };
-        list.push(Source {
-            folder_ready: folder_entry.is_some(),
-            folder_entry,
-            enabled: s.enabled,
-            id: s.id,
-            name: s.name,
-            codex: linked,
-            ready: entry.is_some(),
-            entry,
-            version,
-        });
+            manual,
+        ));
     }
     list.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(list)
@@ -509,16 +534,19 @@ fn sync_bot(
     skills: &[Source],
     policy: &mut Policy,
     apply: bool,
-    held_aliases: &Set<String>,
+    held_aliases: Option<&Set<String>>,
 ) {
     let owned = policy.owned.entry(bot.key.clone()).or_default();
     // A held skill is still assigned. Its existing reference must not be
     // mistaken for a stale alias and withdrawn during startup.
-    let mut stale: Set<_> = owned
-        .keys()
-        .filter(|alias| !held_aliases.contains(*alias))
-        .cloned()
-        .collect();
+    // Only a full catalog proves an alias is stale.
+    let mut stale: Set<_> = held_aliases.map_or_else(Set::new, |held| {
+        owned
+            .keys()
+            .filter(|alias| !held.contains(*alias))
+            .cloned()
+            .collect()
+    });
     for s in skills {
         let alias = format!("hub-{}", s.name);
         stale.remove(&alias);
@@ -590,7 +618,7 @@ fn run_filtered(
     };
     let raw = store.get_setting(KEY)?;
     let mut policy: Policy = serde_json::from_str(raw.as_deref().unwrap_or("{}"))?;
-    let (mut bots, skipped) = discover(store, home, &policy)?;
+    let (mut bots, skipped) = discover(store, home, &policy, None)?;
     let skills = catalog(store, home, true)?;
     let mut changed = false;
     if let Some(change) = change {
@@ -678,7 +706,6 @@ fn run_filtered(
         // Commit intent first. An interrupted or locked destination will be retried on audit.
         store.set_setting_if_current(KEY, raw.as_deref(), &serde_json::to_string(&policy)?)?;
     }
-    let before = policy.owned.clone();
     let targets = store.list_skill_targets_by_tool(TOOL)?;
     let mut held_aliases = Set::new();
     let mut active_skills = skills;
@@ -690,18 +717,15 @@ fn run_filtered(
             true
         }
     });
-    for bot in &mut bots {
-        bot.native = policy.native.contains(&bot.key)
-            || (!policy.bots.contains_key(&bot.key) && !policy.owned.contains_key(&bot.key));
-        if bot.native {
-            native::sync(store, bot, &active_skills, &policy, &targets, sync.as_ref());
-        } else {
-            sync_bot(bot, &active_skills, &mut policy, apply, &held_aliases);
-        }
-    }
-    if apply && before != policy.owned {
-        store.set_setting(KEY, &serde_json::to_string(&policy)?)?;
-    }
+    sync_assignments(
+        store,
+        &mut policy,
+        &mut bots,
+        &active_skills,
+        &targets,
+        sync.as_ref(),
+        Some(&held_aliases),
+    )?;
     let offline = policy
         .bots
         .keys()
@@ -718,6 +742,31 @@ fn run_filtered(
     })
 }
 
+fn sync_assignments(
+    store: &SkillStore,
+    policy: &mut Policy,
+    bots: &mut [Bot],
+    skills: &[Source],
+    targets: &[super::skill_store::SkillTargetRecord],
+    guard: Option<&super::peer_sync::PeerSyncGuard>,
+    held_aliases: Option<&Set<String>>,
+) -> Result<()> {
+    let before = policy.owned.clone();
+    for bot in bots {
+        bot.native = policy.native.contains(&bot.key)
+            || (!policy.bots.contains_key(&bot.key) && !policy.owned.contains_key(&bot.key));
+        if bot.native {
+            native::sync(store, bot, skills, policy, targets, guard);
+        } else {
+            sync_bot(bot, skills, policy, guard.is_some(), held_aliases);
+        }
+    }
+    if guard.is_some() && before != policy.owned {
+        store.set_setting(KEY, &serde_json::to_string(policy)?)?;
+    }
+    Ok(())
+}
+
 pub fn overview(store: &SkillStore, change: Option<Change>, apply: bool) -> Result<Overview> {
     run(
         store,
@@ -731,7 +780,7 @@ pub fn auto_sync(store: &SkillStore) -> Result<()> {
     auto_sync_report(store, &Set::new()).map(|_| ())
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct AutoSyncReport {
     pub failed: Set<String>,
     pub unavailable: Set<String>,
@@ -790,6 +839,126 @@ pub(crate) fn auto_sync_report(
     let home = dirs::home_dir().context("Home unavailable")?;
     let view = run_filtered(store, &home, None, true, deferred)?;
     Ok(AutoSyncReport::from_overview(&view))
+}
+
+/// An ordinary file event only affects existing assignments. Full audits
+/// handle new Bot defaults, legacy binding upgrades and stale alias cleanup.
+pub(crate) fn auto_sync_report_for_skills(
+    store: &SkillStore,
+    deferred: &Set<String>,
+    dirty: &Set<String>,
+    previous: &AutoSyncReport,
+) -> Result<AutoSyncReport> {
+    if store.get_setting(KEY)?.is_none() {
+        return Ok(AutoSyncReport::default());
+    }
+    let home = dirs::home_dir().context("Home unavailable")?;
+    report_for_skills(store, &home, deferred, dirty, previous)
+}
+
+fn report_for_skills(
+    store: &SkillStore,
+    home: &Path,
+    deferred: &Set<String>,
+    dirty: &Set<String>,
+    previous: &AutoSyncReport,
+) -> Result<AutoSyncReport> {
+    if previous.check_failed {
+        let view = run_filtered(store, home, None, true, deferred)?;
+        return Ok(AutoSyncReport::from_overview(&view));
+    }
+    let _guard = lock()?;
+    let guard = super::peer_sync::try_lock_peer_sync(store)?;
+    let Some(raw) = store.get_setting(KEY)? else {
+        return Ok(AutoSyncReport::default());
+    };
+    let mut policy: Policy = serde_json::from_str(&raw)?;
+    let mut report = previous.clone();
+    let mut keys = Set::new();
+    let mut skills = Vec::new();
+    let mut targets = Vec::new();
+    let central = central_path(store)?;
+    for id in dirty.difference(deferred) {
+        let Some(skill) = store.get_skill_by_id(id)? else {
+            continue;
+        };
+        let alias = format!("hub-{}", skill.name);
+        let mut affected = Set::new();
+        for (key, rules) in &policy.bots {
+            if rules.wants(id, &policy.shared) {
+                affected.insert(key.clone());
+            }
+        }
+        for (key, owned) in &policy.owned {
+            if owned.contains_key(&alias) {
+                affected.insert(key.clone());
+            }
+        }
+        let mut codex = None;
+        let path = home.join(".codex/skills").join(&skill.name);
+        for target in store.list_skill_targets(id)? {
+            if target.tool == TOOL {
+                affected.insert(target.instance.clone());
+                targets.push(target);
+            } else if target.tool == "codex"
+                && target.scope == "global"
+                && target.instance.is_empty()
+                && Path::new(&target.target_path) == path
+            {
+                codex = Some(path.as_path());
+            }
+        }
+        if affected.is_empty() {
+            continue;
+        }
+        keys.extend(affected);
+        let baseline = store.orca_source_hash(id)?;
+        skills.push(source(skill, &central, baseline.as_ref(), codex, true));
+    }
+    if keys.is_empty() {
+        return Ok(report);
+    }
+    let (mut bots, skipped) = discover(store, home, &policy, Some(&keys))?;
+    let offline = keys
+        .iter()
+        .filter(|key| !bots.iter().any(|bot| &bot.key == *key))
+        .count();
+    sync_assignments(
+        store,
+        &mut policy,
+        &mut bots,
+        &skills,
+        &targets,
+        Some(&guard),
+        None,
+    )?;
+    let view = Overview {
+        revision: policy.revision,
+        shared: policy.shared,
+        defaults: Vec::new(),
+        skills,
+        bots,
+        skipped,
+        offline,
+    };
+    let current = AutoSyncReport::from_overview(&view);
+    // An incomplete check cannot prove a previous issue resolved.
+    if offline == 0 && skipped == 0 {
+        for skill in &view.skills {
+            report.failed.remove(&skill.id);
+            report.unavailable.remove(&skill.id);
+            report.conflicts.remove(&skill.id);
+            report.pending.remove(&skill.id);
+        }
+    }
+    report.failed.extend(current.failed);
+    report.unavailable.extend(current.unavailable);
+    report.conflicts.extend(current.conflicts);
+    report.pending.extend(current.pending);
+    report.offline = report.offline.max(offline);
+    report.skipped = report.skipped.max(skipped);
+    report.check_failed |= current.check_failed;
+    Ok(report)
 }
 
 #[cfg(test)]

@@ -35,9 +35,17 @@ pub struct LocalSkill {
     pub conflict: bool,
 }
 
+#[derive(Default)]
 pub struct WatchRoots {
     pub recursive: Vec<PathBuf>,
     pub anchors: Vec<PathBuf>,
+    pub expected: BTreeSet<PathBuf>,
+    pub bot_base: Option<PathBuf>,
+    pub profile_bases: BTreeSet<PathBuf>,
+}
+
+pub(crate) fn profile_folder(name: &str) -> bool {
+    tool_adapters::InstanceRule::is_instance_dir(name)
 }
 
 struct Source {
@@ -140,6 +148,14 @@ fn skill_name(path: &Path) -> Option<&str> {
 }
 
 pub(super) fn plain_skill_dirs(root: &Path) -> Vec<PathBuf> {
+    matching_dirs(root, None)
+}
+
+fn wanted(path: &Path, only: Option<&BTreeSet<String>>) -> bool {
+    skill_name(path).is_some_and(|name| only.is_none_or(|set| set.contains(&name.to_lowercase())))
+}
+
+fn matching_dirs(root: &Path, only: Option<&BTreeSet<String>>) -> Vec<PathBuf> {
     if !plain_directory(root) {
         return Vec::new();
     }
@@ -150,7 +166,7 @@ pub(super) fn plain_skill_dirs(root: &Path) -> Vec<PathBuf> {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
-            skill_name(path).is_some()
+            wanted(path, only)
                 && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !redirected(&m))
                 && regular_file(&path.join("SKILL.md"))
         })
@@ -308,6 +324,10 @@ impl Discovery {
 pub fn watch_roots(store: &SkillStore) -> Result<WatchRoots> {
     let home = dirs::home_dir().context("Missing home directory")?;
     let mut discovery = Discovery::load(store, &home)?;
+    let mut watches = WatchRoots {
+        profile_bases: discovery.anchors.clone(),
+        ..Default::default()
+    };
     let mut roots: Vec<_> = discovery
         .sources
         .iter()
@@ -319,6 +339,8 @@ pub fn watch_roots(store: &SkillStore) -> Result<WatchRoots> {
         if let Some(anchor) = bots.ancestors().find(|p| plain_directory(p)) {
             if anchor.starts_with(&home) && anchor != home {
                 discovery.anchors.insert(anchor.to_owned());
+                watches.expected.insert(bots.clone());
+                watches.bot_base = Some(bots.clone());
             }
         }
         if plain_directory(&bots) {
@@ -332,14 +354,20 @@ pub fn watch_roots(store: &SkillStore) -> Result<WatchRoots> {
         }
         if let Some(parent) = root.ancestors().skip(1).find(|p| plain_directory(p)) {
             if parent != home && parent.parent().is_some() {
+                // If a suffix is missing, observe just its first missing
+                // component. Rebuild the chain as directories appear.
+                if let Ok(rel) = root.strip_prefix(parent) {
+                    if let Some(child) = rel.components().next() {
+                        watches.expected.insert(parent.join(child));
+                    }
+                }
                 discovery.anchors.insert(parent.to_owned());
             }
         }
     }
-    Ok(WatchRoots {
-        recursive: recursive.into_iter().collect(),
-        anchors: discovery.anchors.into_iter().collect(),
-    })
+    watches.recursive = recursive.into_iter().collect();
+    watches.anchors = discovery.anchors.into_iter().collect();
+    Ok(watches)
 }
 
 pub fn list(store: &SkillStore) -> Result<Vec<LocalSkill>> {
@@ -374,21 +402,26 @@ fn scan_sources(
     discovery: Discovery,
     requested: Option<&Path>,
 ) -> Result<Vec<LocalSkill>> {
-    let (mut result, names) = collect_sources(store, home, discovery)?;
+    let (mut result, names) = collect_sources(store, home, discovery, None)?;
     finish(&mut result, names, requested);
     Ok(result)
 }
 
 // Keep ambiguous ownership separate from name collisions. Only automatic
 // adoption can resolve a collision by verifying the entire public payload.
-pub(super) fn candidates_at(store: &SkillStore, home: &Path) -> Result<Vec<LocalSkill>> {
-    Ok(collect_sources(store, home, Discovery::load(store, home)?)?.0)
+pub(super) fn candidates_at(
+    store: &SkillStore,
+    home: &Path,
+    only: Option<&BTreeSet<String>>,
+) -> Result<Vec<LocalSkill>> {
+    Ok(collect_sources(store, home, Discovery::load(store, home)?, only)?.0)
 }
 
 fn collect_sources(
     store: &SkillStore,
     home: &Path,
     mut discovery: Discovery,
+    only: Option<&BTreeSet<String>>,
 ) -> Result<(Vec<LocalSkill>, HashMap<String, usize>)> {
     let mut registered: HashSet<_> = store
         .list_all_skill_target_paths()?
@@ -417,7 +450,7 @@ fn collect_sources(
                 collect(
                     &discovery,
                     &mut source,
-                    bot.local.into_values(),
+                    bot.local.into_values().filter(|path| wanted(path, only)),
                     &mut registered,
                     &mut result,
                 );
@@ -428,7 +461,7 @@ fn collect_sources(
         if source.kind == "bot" || !discovery.allows(&source) {
             continue;
         }
-        let paths = plain_skill_dirs(&source.root);
+        let paths = matching_dirs(&source.root, only);
         collect(&discovery, &mut source, paths, &mut registered, &mut result);
     }
     Ok((result, names))

@@ -251,6 +251,9 @@ struct Index {
     /// Only immediate children of profile and Bot parents matter. These
     /// anchors must never expand into recursive watches of unrelated data.
     inventory_anchors: BTreeSet<String>,
+    expected_children: BTreeSet<String>,
+    bot_base: Option<String>,
+    profile_bases: BTreeSet<String>,
     /// `.skillignore` rules per peer key. A large checkout produces hundreds of
     /// events per peer; re-reading the file for each was pure overhead.
     ignore: BTreeMap<String, Vec<String>>,
@@ -301,6 +304,11 @@ impl Index {
     }
 
     fn add_inventory_roots(&mut self, roots: crate::core::local_inventory::WatchRoots) {
+        self.expected_children
+            .extend(roots.expected.iter().map(|p| key(p)));
+        self.bot_base = roots.bot_base.as_deref().map(key);
+        self.profile_bases
+            .extend(roots.profile_bases.iter().map(|p| key(p)));
         for root in roots.recursive {
             if root.is_absolute() && root.parent().is_some() && root.is_dir() {
                 self.discovery.insert(key(&root));
@@ -315,16 +323,40 @@ impl Index {
         }
     }
 
+    fn is_bot_config(&self, path: &Path) -> bool {
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        path.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("bot.json"))
+            && parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(bot_sync::bot_folder)
+            && self
+                .bot_base
+                .as_ref()
+                .is_some_and(|base| parent.parent().is_some_and(|p| key(p) == *base))
+    }
+
     fn inventory_structure_changed(&self, paths: &BTreeSet<PathBuf>) -> bool {
         paths.iter().any(|p| {
-            self.inventory_anchors.contains(&key(p))
-                || (p
-                    .parent()
-                    .is_some_and(|parent| self.inventory_anchors.contains(&key(parent)))
-                    && (p.is_dir()
-                        || !p.exists()
-                        || p.file_name()
-                            .is_some_and(|f| f.eq_ignore_ascii_case("bot.json"))))
+            let normalized = key(p);
+            if self.inventory_anchors.contains(&normalized)
+                || self.expected_children.contains(&normalized)
+            {
+                return true;
+            }
+            let (Some(parent), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str()))
+            else {
+                return false;
+            };
+            let parent = key(parent);
+            // A deleted file no longer has metadata. Never treat arbitrary
+            // disappearing siblings (journals, locks, temp files) as folders.
+            (self.bot_base.as_ref() == Some(&parent) && bot_sync::bot_folder(name))
+                || (self.profile_bases.contains(&parent)
+                    && crate::core::local_inventory::profile_folder(name))
         })
     }
 
@@ -378,6 +410,20 @@ impl Index {
         }
     }
 
+    fn discovery_target(&self, path: &Path) -> Option<(String, String)> {
+        let root = path
+            .ancestors()
+            .find(|p| self.discovery.contains(&key(p)))?;
+        let name = path
+            .strip_prefix(root)
+            .ok()?
+            .components()
+            .next()?
+            .as_os_str()
+            .to_str()?;
+        Some((key(root), name.to_lowercase()))
+    }
+
     fn classify(&mut self, path: &Path, dirty: &mut BTreeSet<String>) -> bool {
         for ancestor in path.ancestors() {
             let k = key(ancestor);
@@ -410,10 +456,15 @@ impl Index {
                     .next()
                     .map(|c| c.as_os_str().to_string_lossy());
                 return !first.is_some_and(|s| s.starts_with(['.', '_']))
-                    && (rel.components().count() <= 1
-                        || rel
-                            .file_name()
-                            .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md")));
+                    && match rel.components().count() {
+                        0 => true,
+                        1 => !path.is_file(),
+                        2 => rel.file_name().is_some_and(|n| {
+                            n.eq_ignore_ascii_case("SKILL.md")
+                                || n.eq_ignore_ascii_case(".skillignore")
+                        }),
+                        _ => false,
+                    };
             }
         }
         false
@@ -875,6 +926,21 @@ fn make_watcher(
     .ok()
 }
 
+#[cfg(windows)]
+fn logical_reads() -> Option<u64> {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS,
+    };
+    let mut counts = IO_COUNTERS::default();
+    // SAFETY: current-process pseudo-handle, writable stack allocation.
+    (unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut counts) } != 0)
+        .then_some(counts.ReadTransferCount)
+}
+#[cfg(not(windows))]
+fn logical_reads() -> Option<u64> {
+    None
+}
+
 fn run<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     store: SkillStore,
@@ -910,6 +976,7 @@ fn run<R: tauri::Runtime>(
     let mut flush_at = None;
     let checkpoint = store.db_path().with_file_name("live-v1.cache");
     let mut initial = true;
+    let mut filtered_batches = 0u64;
     let mut sources = Vec::new();
     loop {
         let deadline = retry_at
@@ -1002,7 +1069,12 @@ fn run<R: tauri::Runtime>(
             index.ignore.clear();
         }
         let mut audit = initial || now >= next_audit || recovery || changed || full;
-        let mut discovery = audit || confirm_at.is_some_and(|at| now >= at);
+        let confirm = confirm_at.is_some_and(|at| now >= at);
+        let mut discovery = audit || confirm;
+        let mut topology = false;
+        let mut identity = false;
+        let mut names = BTreeSet::new();
+        let mut roots_changed = BTreeSet::new();
         let flush = flush_at.is_some_and(|t| now >= t);
         if lost || flush {
             cache.invalidate(&events, lost);
@@ -1014,6 +1086,7 @@ fn run<R: tauri::Runtime>(
             // parent anchor reports it was recreated.
             let replaced = std::mem::take(&mut structural);
             if index.inventory_structure_changed(&replaced) {
+                topology = true;
                 discovery = true;
                 for anchor in replaced_roots(&replaced, &anchored) {
                     anchored.remove(&anchor);
@@ -1035,15 +1108,19 @@ fn run<R: tauri::Runtime>(
                 }
             }
             let batch = std::mem::take(&mut events);
-            discovery |= batch.iter().any(|p| {
-                p.file_name()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("bot.json"))
-                    && p.parent()
-                        .is_some_and(|parent| index.inventory_anchors.contains(&key(parent)))
-            });
+            identity = batch.iter().any(|p| index.is_bot_config(p));
+            discovery |= identity;
             index.invalidate_ignore(&batch);
             for path in batch {
-                discovery |= index.classify(&path, &mut dirty);
+                if index.classify(&path, &mut dirty) {
+                    discovery = true;
+                    if let Some((root, name)) = index.discovery_target(&path) {
+                        names.insert(name);
+                        roots_changed.insert(root);
+                    } else {
+                        topology = true;
+                    }
+                }
             }
         }
         if retry_at.is_some_and(|t| now >= t) {
@@ -1051,26 +1128,61 @@ fn run<R: tauri::Runtime>(
             retry_at = None;
         }
         if !audit && !discovery && dirty.is_empty() {
+            if flush {
+                filtered_batches = filtered_batches.saturating_add(1);
+            }
             continue;
         }
+        let started = Instant::now();
+        let before_reads = logical_reads();
+        let reason = if initial {
+            "startup"
+        } else if full {
+            "manual"
+        } else if recovery {
+            "recovery"
+        } else if changed {
+            "registry"
+        } else if audit {
+            "audit"
+        } else if topology {
+            "structure"
+        } else if identity {
+            "identity"
+        } else if !names.is_empty() {
+            "discovery"
+        } else if confirm {
+            "confirm"
+        } else if flush {
+            "event"
+        } else {
+            "retry"
+        };
         let central = crate::core::central_repo::resolve_central_repo_path(&app, &store).ok();
         if discovery {
             confirm_at = None;
             if let Some(root) = central.as_deref() {
-                match central_scan.observe(&store, root, now) {
-                    Ok(added) => {
-                        if !added.is_empty() {
-                            log::info!("[live] registered {} new central skills", added.len());
-                            audit = true;
-                            changed = true;
+                if audit
+                    || topology
+                    || roots_changed.contains(&key(root))
+                    || !central_scan.pending.is_empty()
+                {
+                    match central_scan.observe(&store, root, now) {
+                        Ok(added) => {
+                            if !added.is_empty() {
+                                log::info!("[live] registered {} new central skills", added.len());
+                                audit = true;
+                                changed = true;
+                            }
+                            if !central_scan.pending.is_empty() {
+                                confirm_at = Some(Instant::now() + CONFIRM);
+                            }
                         }
-                        if !central_scan.pending.is_empty() {
-                            confirm_at = Some(Instant::now() + CONFIRM);
-                        }
+                        Err(err) => log::warn!("[live] central scan failed: {err:#}"),
                     }
-                    Err(err) => log::warn!("[live] central scan failed: {err:#}"),
                 }
-                match origin_scan.observe(&store, root, now, CONFIRM) {
+                let only = (!(audit || topology || identity)).then_some(&names);
+                match origin_scan.observe(&store, root, now, CONFIRM, only) {
                     Ok(count) if count > 0 => {
                         log::info!(
                             "[live] registered {count} local skills at their original locations"
@@ -1099,7 +1211,8 @@ fn run<R: tauri::Runtime>(
                 continue;
             }
         };
-        if audit || discovery {
+        let rebuild = audit || topology || identity;
+        if rebuild {
             if let Ok(roots) = onboarding::live_roots(&store) {
                 sources = roots;
             }
@@ -1149,11 +1262,11 @@ fn run<R: tauri::Runtime>(
                     next_audit = next_audit.min(now + WATCH_RETRY);
                 }
             }
+        }
+        if discovery && !app.webview_windows().is_empty() {
             // Also refresh on a periodic audit after missed events. The UI
             // queries metadata on demand; a tray-only app has no list to fill.
-            if !app.webview_windows().is_empty() {
-                let _ = app.emit("local-inventory-changed", ());
-            }
+            let _ = app.emit("local-inventory-changed", ());
             if let Err(e) = state.discover(&app, &store, &sources) {
                 log::warn!("Discovery failed: {e}");
             }
@@ -1243,15 +1356,30 @@ fn run<R: tauri::Runtime>(
                 index_file::save(&checkpoint, &state.clean);
             }
         }
-        // Always collect Bot outcomes after the peer pass and before replying,
-        // including on empty libraries and on the last confirmation round.
-        state.bots = bot_sync::auto_sync_report(&store, &state.deferred).unwrap_or_else(|e| {
-            log::warn!("[bots] automatic sync: {e:#}");
-            AutoSyncReport {
-                check_failed: true,
-                ..Default::default()
+        // Collect outcomes before replying. A metadata-only confirmation
+        // with no registration or peer work has no Bot writes to perform.
+        if rebuild || !dirty.is_empty() {
+            let report = if rebuild {
+                bot_sync::auto_sync_report(&store, &state.deferred)
+            } else {
+                bot_sync::auto_sync_report_for_skills(&store, &state.deferred, &dirty, &state.bots)
+            };
+            match report {
+                Ok(report) => state.bots = report,
+                Err(e) => {
+                    log::warn!("[bots] automatic sync: {e:#}");
+                    state.bots.check_failed = true;
+                }
             }
-        });
+        }
+        let elapsed = started.elapsed().as_millis();
+        if rebuild || elapsed >= 250 || log::log_enabled!(log::Level::Debug) {
+            let reads = before_reads
+                .zip(logical_reads())
+                .map_or_else(|| "n/a".into(), |(a, b)| b.saturating_sub(a).to_string());
+            log::info!("[live] reason={reason} rebuild={rebuild} names={} dirty={} elapsed_ms={elapsed} process_read_bytes={reads} filtered_batches={filtered_batches}", names.len(), dirty.len());
+            filtered_batches = 0;
+        }
         let alerts = state.alerts();
         if alerts != previous_alerts {
             crate::update_tray_alert(&app, !alerts.is_empty());
@@ -1482,6 +1610,24 @@ mod tests {
     }
 
     #[test]
+    fn parent_watch_ignores_journal_churn_but_detects_missing_roots_and_new_profiles() {
+        let parent = PathBuf::from("base");
+        let mut index = Index::default();
+        index.add_inventory_roots(crate::core::local_inventory::WatchRoots {
+            expected: BTreeSet::from([parent.join("nested")]),
+            profile_bases: BTreeSet::from([parent.clone()]),
+            ..Default::default()
+        });
+        let trigger =
+            |name: &str| index.inventory_structure_changed(&BTreeSet::from([parent.join(name)]));
+        assert!(!trigger("journal-wal"));
+        assert!(!trigger("browser.tmp"));
+        assert!(trigger("nested"));
+        assert!(trigger("Profile 42"));
+        assert!(trigger("Default"));
+    }
+
+    #[test]
     fn inventory_watch_is_bounded_and_never_schedules_unmanaged_copies() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let bots = tmp.path().join("bots");
@@ -1491,6 +1637,9 @@ mod tests {
         index.add_inventory_roots(crate::core::local_inventory::WatchRoots {
             recursive: vec![root.clone()],
             anchors: vec![bots.clone(), root.clone()],
+            expected: BTreeSet::from([bots.join("beta")]),
+            bot_base: Some(bots.clone()),
+            ..Default::default()
         });
         assert_eq!(index.uncovered_anchors(), BTreeSet::from([bots.clone()]));
         assert_eq!(index.roots, BTreeSet::from([root.clone()]));
@@ -1499,6 +1648,17 @@ mod tests {
         assert!(!index.classify(&root.join("demo/private/data"), &mut dirty));
         assert!(!index.classify(&bots.join("alpha/chats/session"), &mut dirty));
         assert!(index.inventory_structure_changed(&BTreeSet::from([bots.join("beta")])));
+        assert!(!index.inventory_structure_changed(&BTreeSet::from([
+            bots.join("removed.tmp"),
+            bots.join("state.db-wal")
+        ])));
+        assert!(index.inventory_structure_changed(&BTreeSet::from([bots.join("bot-24")])));
+        assert!(index.is_bot_config(&bots.join("bot-24/bot.json")));
+        assert!(!index.is_bot_config(&bots.join("bot-24/chats/bot.json")));
+        assert_eq!(
+            index.discovery_target(&root.join("Demo/SKILL.md")),
+            Some((key(&root), "demo".into()))
+        );
         assert!(!index.inventory_structure_changed(&BTreeSet::from([bots.join("beta/chats")])));
         assert!(dirty.is_empty());
         Ok(())

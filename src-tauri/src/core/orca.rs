@@ -121,7 +121,7 @@ pub(crate) fn watch_bot_roots(home: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn inspect_bot(dir: PathBuf, folder: String) -> Result<(String, Bot)> {
+fn inspect_bot(dir: PathBuf, folder: String, inventory: bool) -> Result<(String, Bot)> {
     let identity = identify(&dir)?;
     let key = bot_key(&identity.id, &folder);
     let root = dir.join("skills");
@@ -140,6 +140,10 @@ fn inspect_bot(dir: PathBuf, folder: String) -> Result<(String, Bot)> {
             continue;
         }
         plain(&path, true)?;
+        // A partial pass still validates every parent before any writes.
+        if !inventory {
+            continue;
+        }
         for child in fs::read_dir(&path)? {
             let child = child?;
             let name = child.file_name().to_string_lossy().into_owned();
@@ -180,14 +184,18 @@ fn inspect_bot(dir: PathBuf, folder: String) -> Result<(String, Bot)> {
     ))
 }
 
-fn bot_folder(folder: &str) -> bool {
+pub(crate) fn bot_folder(folder: &str) -> bool {
     folder == "bot"
         || folder
             .strip_prefix("bot-")
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
 }
 
-pub(super) fn discover(home: &Path, policy: &Policy) -> Result<(Vec<Bot>, usize)> {
+pub(super) fn discover(
+    home: &Path,
+    policy: &Policy,
+    keys: Option<&Set<String>>,
+) -> Result<(Vec<Bot>, usize)> {
     let parent = home.join(".orca");
     let base = parent.join("bots");
     if !safe_fs::path_entry_exists(&parent)? {
@@ -207,7 +215,9 @@ pub(super) fn discover(home: &Path, policy: &Policy) -> Result<(Vec<Bot>, usize)
         if !bot_folder(&folder) {
             continue;
         }
-        match inspect_bot(item.path(), folder) {
+        // Check every identity for clones and legacy engine bindings. Only
+        // a full inventory needs to enumerate local Skill directories.
+        match inspect_bot(item.path(), folder, keys.is_none()) {
             Ok((id, bot)) => {
                 *counts.entry(id.clone()).or_insert(0usize) += 1;
                 found.push((id, bot));
@@ -228,6 +238,9 @@ pub(super) fn discover(home: &Path, policy: &Policy) -> Result<(Vec<Bot>, usize)
                 skipped += 1;
                 continue;
             };
+            if keys.is_some_and(|keys| !keys.contains(&key)) {
+                continue;
+            }
             bot.legacy = legacy.map(|engine| (bot.key.clone(), engine));
             bot.rules = policy.bots.get(&key).cloned().unwrap_or_default();
             bot.key = key;

@@ -474,3 +474,25 @@ fn changed_peer_or_disabled_source_prevents_link_without_rule_writes() -> Result
     assert_eq!(store.list_skill_targets(&skill.id)?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn scoped_scan_waits_for_selected_candidate_and_keeps_pending_names() -> Result<()> {
+    let (tmp, store, central, source) = fixture()?;
+    let mut scan = OriginScan::default();
+    let start = Instant::now();
+    let mut observe = |name: String, step| {
+        scan.observe_filtered(
+            &store,
+            tmp.path(),
+            &central,
+            start + DELAY * step,
+            DELAY,
+            Some(&std::collections::BTreeSet::from([name])),
+        )
+    };
+    assert_eq!(observe("other".into(), 0)?, 0);
+    assert_eq!(observe(source.name.to_lowercase(), 1)?, 0);
+    assert_eq!(observe("other".into(), 2)?, 1);
+    assert!(central.join(source.name).join("SKILL.md").is_file());
+    Ok(())
+}

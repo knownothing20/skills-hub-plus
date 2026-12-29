@@ -5,7 +5,7 @@ pub mod core;
 mod live_sync;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use core::cancel_token::CancelToken;
 use core::onboarding::{save_discovery_scan_config, DiscoveryScanConfig};
@@ -19,14 +19,36 @@ use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 /// 最后一次「有人在用界面」的毫秒时间戳。前端节流上报，窗口显示/隐藏时也会刷新。
 static LAST_ACTIVITY_MS: AtomicU64 = AtomicU64::new(0);
 /// 界面隐藏后闲置这么久就销毁 WebView，把内存还给系统。
-const IDLE_DESTROY_MS: u64 = 5 * 60 * 1000;
+const IDLE_DESTROY_MS: u64 = 90 * 1000;
 /// 用户是否明确要求退出。只有它为 true 时才允许进程结束。
 static EXITING: AtomicBool = AtomicBool::new(false);
+// Only a hidden window needs a deadline. Never hold the timer lock
+// across a WebView call: the UI thread also arms and cancels this timer.
+static HIDDEN: Mutex<bool> = Mutex::new(false);
+static IDLE_WAKE: Condvar = Condvar::new();
+
+fn set_hidden(hidden: bool) {
+    *HIDDEN.lock().unwrap_or_else(|e| e.into_inner()) = hidden;
+    IDLE_WAKE.notify_one();
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn idle_limit_ms_from_secs(value: Option<&str>) -> u64 {
+    value
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(|secs| secs.saturating_mul(1000))
+        .unwrap_or(IDLE_DESTROY_MS)
+}
+
+fn idle_remaining_ms(last_activity_ms: u64, now_ms: u64, idle_limit_ms: u64) -> Option<u64> {
+    let idle_ms = now_ms.saturating_sub(last_activity_ms);
+    idle_limit_ms.checked_sub(idle_ms).filter(|ms| *ms > 0)
 }
 
 fn touch_activity_now() {
@@ -102,6 +124,7 @@ fn show_or_create_main_window<R: tauri::Runtime>(
         let _ = window.unminimize();
         let _ = window.set_focus();
         touch_activity_now();
+        set_hidden(false);
         return Some(window);
     }
     let config = app
@@ -116,6 +139,7 @@ fn show_or_create_main_window<R: tauri::Runtime>(
         .ok()?;
     attach_tray_close(&built);
     touch_activity_now();
+    set_hidden(false);
     Some(built)
 }
 
@@ -128,6 +152,7 @@ fn attach_tray_close<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
                     if main.hide().is_ok() {
                         api.prevent_close();
                         touch_activity_now();
+                        set_hidden(true);
                     }
                 }
             }
@@ -468,10 +493,12 @@ pub fn run() {
                                 .unwrap_or(false);
                             if visible {
                                 if let Some(window) = app.get_webview_window("main") {
-                                    let _ = window.hide();
+                                    if window.hide().is_ok() {
+                                        // 隐藏的这一刻作为闲置计时起点
+                                        touch_activity_now();
+                                        set_hidden(true);
+                                    }
                                 }
-                                // 隐藏的这一刻作为闲置计时起点
-                                touch_activity_now();
                             } else {
                                 let _ = show_or_create_main_window(app);
                             }
@@ -495,31 +522,58 @@ pub fn run() {
                 app.state::<SkillStore>().inner().clone(),
             );
 
-            // 界面隐藏后闲置 5 分钟：销毁 WebView，把内存还给系统。
-            // 只销毁隐藏的窗口——可见时突然消失太突兀。
+            // 界面隐藏后闲置 90 秒：销毁 WebView，把内存还给系统。
+            // 只销毁隐藏的窗口，并在显示/隐藏变化时唤醒，避免轮询。
             {
                 let handle = app.handle().clone();
                 // 允许用环境变量临时改阈值，便于验证销毁逻辑（正式使用不设即可）
-                let idle_limit_ms = std::env::var("SKILLS_HUB_IDLE_DESTROY_SECS")
-                    .ok()
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .map(|secs| secs.saturating_mul(1000))
-                    .unwrap_or(IDLE_DESTROY_MS);
+                let idle_limit_ms = idle_limit_ms_from_secs(
+                    std::env::var("SKILLS_HUB_IDLE_DESTROY_SECS")
+                        .ok()
+                        .as_deref(),
+                );
                 log::info!("idle destroy threshold: {idle_limit_ms} ms");
                 std::thread::spawn(move || loop {
-                    std::thread::sleep(std::time::Duration::from_secs(60));
-                    let Some(window) = handle.get_webview_window("main") else {
-                        continue;
-                    };
-                    if window.is_visible().unwrap_or(true) {
+                    let hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut hidden = IDLE_WAKE
+                        .wait_while(hidden, |v| !*v)
+                        .unwrap_or_else(|e| e.into_inner());
+                    let last = LAST_ACTIVITY_MS.load(Ordering::Relaxed);
+                    if let Some(ms) = idle_remaining_ms(last, now_ms(), idle_limit_ms) {
+                        let timeout = std::time::Duration::from_millis(ms);
+                        drop(IDLE_WAKE.wait_timeout(hidden, timeout));
                         continue;
                     }
-                    let idle = now_ms().saturating_sub(LAST_ACTIVITY_MS.load(Ordering::Relaxed));
-                    if idle >= idle_limit_ms {
-                        log::info!(
-                            "window hidden and idle {idle}ms: destroying webview to free memory"
-                        );
-                        let _ = window.destroy();
+                    *hidden = false;
+                    drop(hidden);
+                    let ui = handle.clone();
+                    if handle
+                        .run_on_main_thread(move || {
+                            if EXITING.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            if let Some(window) = ui.get_webview_window("main") {
+                                if matches!(window.is_visible(), Ok(false)) {
+                                    let last = LAST_ACTIVITY_MS.load(Ordering::Relaxed);
+                                    if idle_remaining_ms(last, now_ms(), idle_limit_ms).is_some() {
+                                        set_hidden(true);
+                                        return;
+                                    }
+                                    match window.destroy() {
+                                        Ok(()) => log::info!(
+                                            "window hidden and idle {}ms: destroyed webview",
+                                            now_ms().saturating_sub(last)
+                                        ),
+                                        Err(err) => {
+                                            log::warn!("unable to destroy idle webview: {err}")
+                                        }
+                                    }
+                                }
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
                     }
                 });
             }
@@ -645,4 +699,34 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod idle_reaper_tests {
+    use super::{idle_limit_ms_from_secs, idle_remaining_ms, IDLE_DESTROY_MS};
+
+    #[test]
+    fn defaults_to_ninety_seconds_and_preserves_manual_override() {
+        assert_eq!(IDLE_DESTROY_MS, 90_000);
+        assert_eq!(idle_limit_ms_from_secs(None), 90_000);
+        assert_eq!(idle_limit_ms_from_secs(Some("12")), 12_000);
+        assert_eq!(idle_limit_ms_from_secs(Some("invalid")), 90_000);
+    }
+
+    #[test]
+    fn override_conversion_saturates_instead_of_overflowing() {
+        assert_eq!(
+            idle_limit_ms_from_secs(Some("18446744073709551615")),
+            u64::MAX
+        );
+    }
+
+    #[test]
+    fn remaining_time_uses_deadline_and_handles_clock_regression() {
+        assert_eq!(idle_remaining_ms(1_000, 1_000, 90_000), Some(90_000));
+        assert_eq!(idle_remaining_ms(1_000, 31_000, 90_000), Some(60_000));
+        assert_eq!(idle_remaining_ms(1_000, 91_000, 90_000), None);
+        assert_eq!(idle_remaining_ms(1_000, 91_001, 90_000), None);
+        assert_eq!(idle_remaining_ms(5_000, 1_000, 90_000), Some(90_000));
+    }
 }

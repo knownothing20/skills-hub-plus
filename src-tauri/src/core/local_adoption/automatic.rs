@@ -133,15 +133,13 @@ fn candidates(
     store: &SkillStore,
     home: &Path,
     central: &Path,
-    only: Option<&str>,
+    only: Option<&BTreeSet<String>>,
 ) -> Result<Candidates> {
     let skills = store.list_skills()?;
     let mut groups: BTreeMap<String, Vec<LocalSkill>> = BTreeMap::new();
-    for row in local_inventory::candidates_at(store, home)? {
+    for row in local_inventory::candidates_at(store, home, only)? {
         let name = row.name.to_lowercase();
-        if only.is_none_or(|filter| filter == name) {
-            groups.entry(name).or_default().push(row);
-        }
+        groups.entry(name).or_default().push(row);
     }
     let mut result = BTreeMap::new();
     for (name, rows) in groups {
@@ -173,11 +171,13 @@ impl OriginScan {
         central: &Path,
         now: Instant,
         delay: Duration,
+        only: Option<&BTreeSet<String>>,
     ) -> Result<usize> {
         let home = dirs::home_dir().context("Missing home directory")?;
-        self.observe_at(store, &home, central, now, delay)
+        self.observe_filtered(store, &home, central, now, delay, only)
     }
 
+    #[cfg(test)]
     pub(super) fn observe_at(
         &mut self,
         store: &SkillStore,
@@ -186,8 +186,34 @@ impl OriginScan {
         now: Instant,
         delay: Duration,
     ) -> Result<usize> {
+        self.observe_filtered(store, home, central, now, delay, None)
+    }
+
+    pub(super) fn observe_filtered(
+        &mut self,
+        store: &SkillStore,
+        home: &Path,
+        central: &Path,
+        now: Instant,
+        delay: Duration,
+        only: Option<&BTreeSet<String>>,
+    ) -> Result<usize> {
         installer::check_central(central)?;
-        let rows = candidates(store, home, central, None)?;
+        // Always recheck every pending group, even when another name woke us.
+        // All enabled sources remain in scope for collision detection.
+        let scope = only.map(|names| {
+            let mut scope = names.clone();
+            scope.extend(
+                self.pending
+                    .keys()
+                    .filter_map(|p| p.file_name()?.to_str().map(str::to_lowercase)),
+            );
+            scope
+        });
+        if scope.as_ref().is_some_and(BTreeSet::is_empty) {
+            return Ok(0);
+        }
+        let rows = candidates(store, home, central, scope.as_ref())?;
         let previous = std::mem::take(&mut self.pending);
         let mut added = 0;
         for (path, (row, sample)) in rows {
@@ -224,9 +250,10 @@ fn register(
     // Re-discover under the same locks as manual adoption: a sibling may
     // have appeared, or an identical origin may just have seeded the library.
     let name = row.name.to_lowercase();
-    let (current, checked) = candidates(store, home, central, Some(&name))?
-        .remove(&row.path)
-        .context("LOCAL_SOURCE_CHANGED")?;
+    let (current, checked) =
+        candidates(store, home, central, Some(&BTreeSet::from([name.clone()])))?
+            .remove(&row.path)
+            .context("LOCAL_SOURCE_CHANGED")?;
     ensure!(checked == *sample, "LOCAL_CHANGED");
     let existing = store
         .list_skills()?

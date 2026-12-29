@@ -124,6 +124,80 @@ fn configure(store: &SkillStore, home: &Path, idx: usize, follow: bool, mode: i8
     )
     .unwrap()
 }
+
+#[test]
+fn scoped_sync_keeps_unrelated_assignments_and_alerts() -> Result<()> {
+    let (temp, store) = fixture();
+    let home = temp.path();
+    let first = configure(&store, home, 0, false, 1);
+    let mut other = store.get_skill_by_id("s")?.unwrap();
+    other.id = "other".into();
+    other.name = "other".into();
+    other.central_path = home.join("library/other").to_string_lossy().into_owned();
+    store.upsert_skill(&other)?;
+    let mut policy: Policy = serde_json::from_str(&store.get_setting(KEY)?.unwrap())?;
+    let key = &first.bots[0].key;
+    let unrelated = first.bots[0].root.join("hub-other/SKILL.md");
+    fs::create_dir_all(unrelated.parent().unwrap())?;
+    fs::write(&unrelated, "retained reference")?;
+    policy
+        .owned
+        .get_mut(key)
+        .unwrap()
+        .insert("hub-other".into(), hash("retained reference"));
+    policy
+        .bots
+        .get_mut(key)
+        .unwrap()
+        .include
+        .insert("other".into());
+    store.set_setting(KEY, &serde_json::to_string(&policy)?)?;
+    let previous = AutoSyncReport {
+        unavailable: Set::from(["other".into()]),
+        pending: Set::from(["s".into()]),
+        ..Default::default()
+    };
+    let dirty = Set::from(["s".into()]);
+    publish(home, &store, "2.0.0");
+    let file = first.bots[0].root.join("hub-demo/SKILL.md");
+    let held = report_for_skills(&store, home, &dirty, &dirty, &previous)?;
+    assert_eq!(held.pending, dirty);
+    assert!(fs::read_to_string(&file)?.contains("1.0.0"));
+    let report = report_for_skills(&store, home, &Set::new(), &dirty, &held)?;
+    assert!(report.pending.is_empty());
+    assert_eq!(report.unavailable, previous.unavailable);
+    assert!(fs::read_to_string(&file)?.contains("2.0.0"));
+    assert_eq!(fs::read_to_string(&unrelated)?, "retained reference");
+    assert!(!first.bots[1].root.join("hub-demo").exists());
+    fs::write(&file, "local change")?;
+    let conflict = report_for_skills(&store, home, &Set::new(), &dirty, &report)?;
+    assert_eq!(conflict.conflicts, dirty);
+    assert_eq!(fs::read_to_string(&file)?, "local change");
+    Ok(())
+}
+
+#[test]
+fn scoped_sync_skips_unassigned_skills_and_preserves_unrelated_failures() -> Result<()> {
+    let (temp, store) = fixture();
+    let home = temp.path();
+    store.set_setting(KEY, "{}")?;
+    fs::write(home.join(".orca/bots/bot/bot.json"), "invalid")?;
+    let previous = AutoSyncReport {
+        failed: Set::from(["other".into()]),
+        ..Default::default()
+    };
+    let report = report_for_skills(
+        &store,
+        home,
+        &Set::new(),
+        &Set::from(["s".into()]),
+        &previous,
+    )?;
+    assert_eq!(report.failed, previous.failed);
+    assert_eq!(report.skipped, 0);
+    assert_eq!(run(&store, home, None, false)?.skipped, 1);
+    Ok(())
+}
 #[test]
 fn shared_with_individual_exceptions_and_updates() {
     let (temp, store) = fixture();
