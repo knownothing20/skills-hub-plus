@@ -160,6 +160,9 @@ struct Index {
     /// deleting, recreating or renaming the peer directory is still reported.
     anchors: BTreeSet<PathBuf>,
     discovery: BTreeSet<String>,
+    /// `.skillignore` rules per peer key. A large checkout produces hundreds of
+    /// events per peer; re-reading the file for each was pure overhead.
+    ignore: BTreeMap<String, Vec<String>>,
 }
 
 impl Index {
@@ -233,7 +236,24 @@ impl Index {
             .collect()
     }
 
-    fn classify(&self, path: &Path, dirty: &mut BTreeSet<String>) -> bool {
+    /// Drop cached rules a batch may have changed: a `.skillignore` that was
+    /// created, edited or removed, or a peer directory that was replaced.
+    /// Must run over the whole batch before classifying any path in it.
+    fn invalidate_ignore(&mut self, batch: &BTreeSet<PathBuf>) {
+        for path in batch {
+            self.ignore.remove(&key(path));
+            if path
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(".skillignore"))
+            {
+                if let Some(parent) = path.parent() {
+                    self.ignore.remove(&key(parent));
+                }
+            }
+        }
+    }
+
+    fn classify(&mut self, path: &Path, dirty: &mut BTreeSet<String>) -> bool {
         for ancestor in path.ancestors() {
             let k = key(ancestor);
             if let Some((root, id)) = self.paths.get(&k) {
@@ -249,7 +269,9 @@ impl Index {
                         && !content_hash::is_rel_ignored(
                             &rel,
                             name,
-                            &content_hash::load_ignore_patterns(root),
+                            self.ignore
+                                .entry(k)
+                                .or_insert_with(|| content_hash::load_ignore_patterns(root)),
                         ))
                 {
                     dirty.insert(id.clone());
@@ -748,7 +770,9 @@ fn run<R: tauri::Runtime>(
                     log::info!("[live] re-attached watcher: {}", root.display());
                 }
             }
-            for path in std::mem::take(&mut events) {
+            let batch = std::mem::take(&mut events);
+            index.invalidate_ignore(&batch);
+            for path in batch {
                 discovery |= index.classify(&path, &mut dirty);
             }
         }
@@ -942,6 +966,31 @@ mod tests {
             },
             rx,
         )
+    }
+
+    #[test]
+    fn cached_ignore_rules_follow_skillignore_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let peer = tmp.path().join("a");
+        std::fs::create_dir(&peer).unwrap();
+        std::fs::write(peer.join("SKILL.md"), "demo").unwrap();
+        std::fs::write(peer.join(".skillignore"), "local\n").unwrap();
+        let mut index = Index::default();
+        index.paths.insert(key(&peer), (peer.clone(), "a".into()));
+        let private = peer.join("local").join("x");
+        let mut dirty = BTreeSet::new();
+        index.classify(&private, &mut dirty);
+        assert!(dirty.is_empty());
+        // Cached: the file is not re-read for every event.
+        std::fs::write(peer.join(".skillignore"), "").unwrap();
+        index.classify(&private, &mut dirty);
+        assert!(dirty.is_empty());
+        // The rule file's own event invalidates before the batch is classified,
+        // even when it sorts after other paths of the same peer.
+        let batch = BTreeSet::from([private.clone(), peer.join(".skillignore")]);
+        index.invalidate_ignore(&batch);
+        index.classify(&private, &mut dirty);
+        assert_eq!(dirty, ids(&["a"]));
     }
 
     #[test]
