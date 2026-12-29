@@ -904,6 +904,7 @@ fn run<R: tauri::Runtime>(
     let mut registry = RegistryProbe::new(store.db_path().to_path_buf());
     let mut membership = Vec::new();
     let mut central_scan = CentralScan::default();
+    let mut bot_scan = crate::core::local_adoption::BotScan::default();
     let mut confirm_at = None;
     let mut retry_at = None;
     let mut flush_at = None;
@@ -1068,6 +1069,20 @@ fn run<R: tauri::Runtime>(
                         }
                     }
                     Err(err) => log::warn!("[live] central scan failed: {err:#}"),
+                }
+                match bot_scan.observe(&store, root, now, CONFIRM) {
+                    Ok(count) if count > 0 => {
+                        log::info!(
+                            "[live] registered {count} Bot skills at their original locations"
+                        );
+                        audit = true;
+                        changed = true;
+                    }
+                    Ok(_) => {}
+                    Err(err) => log::warn!("[live] Bot discovery failed: {err:#}"),
+                }
+                if bot_scan.waiting() {
+                    confirm_at = Some(Instant::now() + CONFIRM);
                 }
             }
         }

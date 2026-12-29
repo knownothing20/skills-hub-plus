@@ -106,7 +106,7 @@ pub(crate) fn checked_snapshot(root: &Path) -> Result<Snapshot> {
     checked_snapshot_with_rules(root, &[])
 }
 
-fn checked_snapshot_with_rules(root: &Path, extra: &[String]) -> Result<Snapshot> {
+pub(super) fn checked_snapshot_with_rules(root: &Path, extra: &[String]) -> Result<Snapshot> {
     let mut out = Snapshot::new();
     if !root.is_dir() {
         return Ok(out);

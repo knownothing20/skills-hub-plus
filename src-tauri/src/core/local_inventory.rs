@@ -356,8 +356,16 @@ pub fn resolve(store: &SkillStore, path: &Path) -> Result<LocalSkill> {
 
 fn scan(store: &SkillStore, requested: Option<&Path>) -> Result<Vec<LocalSkill>> {
     let home = dirs::home_dir().context("Missing home directory")?;
-    let discovery = Discovery::load(store, &home)?;
-    scan_sources(store, &home, discovery, requested)
+    scan_at(store, &home, requested)
+}
+
+pub(super) fn scan_at(
+    store: &SkillStore,
+    home: &Path,
+    requested: Option<&Path>,
+) -> Result<Vec<LocalSkill>> {
+    let discovery = Discovery::load(store, home)?;
+    scan_sources(store, home, discovery, requested)
 }
 
 fn scan_sources(

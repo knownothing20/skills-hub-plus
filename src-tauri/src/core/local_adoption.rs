@@ -1,4 +1,5 @@
-//! Explicit, single-source adoption. Discovery and background sync never call this.
+//! Single-source adoption. Automatic registration is limited to stable Bot sources.
+mod automatic;
 use super::{
     bot_sync, content_hash, installer,
     local_inventory::{self, LocalSkill},
@@ -14,6 +15,7 @@ use crate::commands::{
     sync_commands::{capture_enable_path_identity, enable_path_identity_matches},
 };
 use anyhow::{ensure, Context, Result};
+pub(crate) use automatic::BotScan;
 use std::{fs, path::Path};
 use uuid::Uuid;
 
@@ -78,6 +80,16 @@ fn adopt_resolved(
     store: &SkillStore,
     central: &Path,
     source: &LocalSkill,
+) -> Result<()> {
+    publish_source(guard, store, central, source, None)
+}
+
+fn publish_source(
+    guard: &PeerSyncGuard,
+    store: &SkillStore,
+    central: &Path,
+    source: &LocalSkill,
+    expected: Option<&str>,
 ) -> Result<()> {
     installer::check_central(central)?;
     let path = source.path.as_path();
@@ -150,6 +162,12 @@ fn adopt_resolved(
     };
     with_private_rules(guard, path, || {
         let content = safe_content(path)?;
+        if let Some(fingerprint) = expected {
+            ensure!(
+                peer_sync::snapshot_fingerprint(&content) == fingerprint,
+                "LOCAL_CHANGED"
+            );
+        }
         publish_copy(guard, path, central, &live, &content, || {
             ensure!(
                 enable_path_identity_matches(path, &original)?,
