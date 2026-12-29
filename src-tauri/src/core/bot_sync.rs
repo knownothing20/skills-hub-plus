@@ -442,9 +442,21 @@ fn reconcile_entry(
     Ok(if expected.is_some() { "synced" } else { "off" })
 }
 
-fn sync_bot(bot: &mut Bot, skills: &[Source], policy: &mut Policy, apply: bool) {
+fn sync_bot(
+    bot: &mut Bot,
+    skills: &[Source],
+    policy: &mut Policy,
+    apply: bool,
+    held_aliases: &Set<String>,
+) {
     let owned = policy.owned.entry(bot.key.clone()).or_default();
-    let mut stale: Set<_> = owned.keys().cloned().collect();
+    // A held skill is still assigned. Its existing reference must not be
+    // mistaken for a stale alias and withdrawn during startup.
+    let mut stale: Set<_> = owned
+        .keys()
+        .filter(|alias| !held_aliases.contains(*alias))
+        .cloned()
+        .collect();
     for s in skills {
         let alias = format!("hub-{}", s.name);
         stale.remove(&alias);
@@ -498,9 +510,19 @@ fn sync_bot(bot: &mut Bot, skills: &[Source], policy: &mut Policy, apply: bool) 
 }
 
 fn run(store: &SkillStore, home: &Path, change: Option<Change>, apply: bool) -> Result<Overview> {
+    run_filtered(store, home, change, apply, &Set::new())
+}
+
+fn run_filtered(
+    store: &SkillStore,
+    home: &Path,
+    change: Option<Change>,
+    apply: bool,
+    deferred: &Set<String>,
+) -> Result<Overview> {
     let _guard = lock()?;
-    let _sync = if apply {
-        Some(super::peer_sync::lock_peer_sync(store)?)
+    let sync = if apply {
+        Some(super::peer_sync::try_lock_peer_sync(store)?)
     } else {
         None
     };
@@ -596,13 +618,23 @@ fn run(store: &SkillStore, home: &Path, change: Option<Change>, apply: bool) -> 
     }
     let before = policy.owned.clone();
     let targets = store.list_skill_targets_by_tool(TOOL)?;
+    let mut held_aliases = Set::new();
+    let mut active_skills = skills;
+    active_skills.retain(|s| {
+        if deferred.contains(&s.id) {
+            held_aliases.insert(format!("hub-{}", s.name));
+            false
+        } else {
+            true
+        }
+    });
     for bot in &mut bots {
         bot.native = policy.native.contains(&bot.key)
             || (!policy.bots.contains_key(&bot.key) && !policy.owned.contains_key(&bot.key));
         if bot.native {
-            native::sync(store, bot, &skills, &policy, &targets, apply);
+            native::sync(store, bot, &active_skills, &policy, &targets, sync.as_ref());
         } else {
-            sync_bot(bot, &skills, &mut policy, apply);
+            sync_bot(bot, &active_skills, &mut policy, apply, &held_aliases);
         }
     }
     if apply && before != policy.owned {
@@ -617,7 +649,7 @@ fn run(store: &SkillStore, home: &Path, change: Option<Change>, apply: bool) -> 
         revision: policy.revision,
         shared: policy.shared,
         defaults: policy.defaults.into_keys().collect(),
-        skills,
+        skills: active_skills,
         bots,
         skipped,
         offline,
@@ -634,12 +666,74 @@ pub fn overview(store: &SkillStore, change: Option<Change>, apply: bool) -> Resu
 }
 
 pub fn auto_sync(store: &SkillStore) -> Result<()> {
-    if store.get_setting(KEY)?.is_some() {
-        overview(store, None, true)?;
+    auto_sync_report(store, &Set::new()).map(|_| ())
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct AutoSyncReport {
+    pub failed: Set<String>,
+    pub unavailable: Set<String>,
+    pub conflicts: Set<String>,
+    pub pending: Set<String>,
+    pub offline: usize,
+    pub skipped: usize,
+    pub check_failed: bool,
+}
+
+impl AutoSyncReport {
+    fn from_overview(view: &Overview) -> Self {
+        let mut result = Self {
+            offline: view.offline,
+            skipped: view.skipped,
+            ..Self::default()
+        };
+        let known: Set<_> = view.skills.iter().map(|s| &s.id).collect();
+        for (id, status) in view.bots.iter().flat_map(|bot| &bot.states) {
+            if matches!(*status, "synced" | "off") {
+                continue;
+            }
+            // Stale legacy aliases have no corresponding skill ID. Never count
+            // them as another skill or silently declare a clean Bot check.
+            if !known.contains(id) {
+                result.check_failed = true;
+                continue;
+            }
+            match *status {
+                "error" => {
+                    result.failed.insert(id.clone());
+                }
+                "unavailable" => {
+                    result.unavailable.insert(id.clone());
+                }
+                "conflict" => {
+                    result.conflicts.insert(id.clone());
+                }
+                "pending" => {
+                    result.pending.insert(id.clone());
+                }
+                _ => result.check_failed = true,
+            }
+        }
+        result
     }
-    Ok(())
+}
+
+pub(crate) fn auto_sync_report(
+    store: &SkillStore,
+    deferred: &Set<String>,
+) -> Result<AutoSyncReport> {
+    if store.get_setting(KEY)?.is_none() {
+        return Ok(AutoSyncReport::default());
+    }
+    let home = dirs::home_dir().context("Home unavailable")?;
+    let view = run_filtered(store, &home, None, true, deferred)?;
+    Ok(AutoSyncReport::from_overview(&view))
 }
 
 #[cfg(test)]
 #[path = "tests/orca.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/live_bot_sync.rs"]
+mod live_tests;

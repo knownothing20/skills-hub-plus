@@ -23,19 +23,18 @@ pub struct Ctx {
 
 impl Ctx {
     pub fn new(
-        db: PathBuf,
+        store: SkillStore,
         central_override: Option<PathBuf>,
         dry_run: bool,
         as_json: bool,
-    ) -> Result<Self> {
-        let store = paths::open_store(&db)?;
-        Ok(Self {
+    ) -> Self {
+        Self {
             store,
             central_override,
             central_cache: None,
             dry_run,
             as_json,
-        })
+        }
     }
 
     pub fn store(&self) -> &SkillStore {

@@ -1,3 +1,21 @@
+import type { ManagedSkill, StaleCopyStatusDto, StaleMirrorDto } from '../components/skills/types'
+
+/** 暂缓按技能计数。保留所有副本角标，但在状态栏中只计入一次。 */
+export function summarizeDeferred(
+  skills: Pick<ManagedSkill, 'id' | 'name'>[],
+  deferredIds: Set<string>,
+  copies: Pick<StaleCopyStatusDto, 'skill_id'>[],
+  mirrors: Pick<StaleMirrorDto, 'skill_id'>[],
+) {
+  const names = new Set(skills.filter((skill) => deferredIds.has(skill.id)).map((skill) => skill.name))
+  const isOtherSkill = (item: { skill_id: string }) => !deferredIds.has(item.skill_id)
+  return {
+    names,
+    staleCount: copies.filter(isOtherSkill).length,
+    staleMirrorCount: mirrors.filter(isOtherSkill).length,
+  }
+}
+
 /**
  * 「只显示有问题的技能」的过滤决策。
  *

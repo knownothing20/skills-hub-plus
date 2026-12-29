@@ -43,7 +43,7 @@ pub fn distribute(
     dry_run: bool,
 ) -> Result<serde_json::Value> {
     let _mutation = lock_central_mutation()?;
-    let _sync = lock_peer_sync(store)?;
+    let sync = (!dry_run).then(|| lock_peer_sync(store)).transpose()?;
     installer::check_central(central)?;
     let source = direct_skill_child(central, name)?;
     let rows = store.list_skills()?;
@@ -137,9 +137,7 @@ pub fn distribute(
                     == content,
             "BASELINE_CONFLICT|Check sync first"
         );
-        if dry_run {
-            "would_distribute"
-        } else {
+        if let Some(guard) = &sync {
             let record = SkillTargetRecord {
                 id: uuid::Uuid::new_v4().to_string(),
                 skill_id: skill.id.clone(),
@@ -153,7 +151,7 @@ pub fn distribute(
                 synced_at: Some(now_ms()),
                 instance: instance.clone(),
             };
-            publish_copy(&source, &root, &path, &content, || {
+            publish_copy(guard, &source, &root, &path, &content, || {
                 ensure!(safe_content(&path)? == content, "TARGET_CHANGED");
                 if let Some((label, user)) = account {
                     let current = resolve_account(store, tool, label, user)?;
@@ -170,6 +168,8 @@ pub fn distribute(
                 )
             })?;
             "distributed"
+        } else {
+            "would_distribute"
         }
     };
     Ok(

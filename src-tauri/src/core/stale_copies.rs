@@ -202,14 +202,16 @@ fn classify_record(
     })
 }
 
-/// 自动刷新是否开启。设置缺失或损坏时默认开启（与预览稿一致）。
+/// 自动刷新是否开启。仅在从未配置时默认开启，读取失败时暂缓写入。
 pub fn auto_refresh_stale_copies_enabled(store: &SkillStore) -> bool {
-    store
-        .get_setting(AUTO_REFRESH_STALE_COPIES_SETTING)
-        .ok()
-        .flatten()
-        .map(|raw| raw.trim().eq_ignore_ascii_case("true"))
-        .unwrap_or(true)
+    match store.get_setting(AUTO_REFRESH_STALE_COPIES_SETTING) {
+        Ok(Some(value)) => value.trim().eq_ignore_ascii_case("true"),
+        Ok(None) => true,
+        Err(err) => {
+            log::warn!("[startup] auto-refresh setting unavailable; deferring writes: {err:#}");
+            false
+        }
+    }
 }
 
 pub fn set_auto_refresh_stale_copies(store: &SkillStore, enabled: bool) -> Result<()> {
@@ -228,6 +230,7 @@ pub fn refresh_stale_copy(
     skill_id: &str,
     tool: &str,
 ) -> Result<()> {
+    let guard = super::peer_sync::lock_peer_sync(store)?;
     let skill = store
         .get_skill_by_id(skill_id)?
         .ok_or_else(|| anyhow::anyhow!("skill not found"))?;
@@ -259,7 +262,7 @@ pub fn refresh_stale_copy(
     // 替换必须走统一的同步路径：忽略清单内的私有内容（local/、node_modules…）
     // 原地保留，旧目录进回收站。这里曾经直接 remove_dir_all + copy，
     // 会把副本的依赖和私有配置一起永久删掉（2026-11 的 AgentPort 事故同源）。
-    sync_engine::sync_dir_copy_with_overwrite(&source, target_path, true)
+    sync_engine::sync_dir_copy_with_overwrite(&guard, &source, target_path, true)
         .with_context(|| format!("refresh stale copy {:?}", target_path))?;
 
     let mut record = target;

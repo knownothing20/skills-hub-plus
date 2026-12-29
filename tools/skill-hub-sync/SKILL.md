@@ -4,7 +4,7 @@ description: 通过 Skills Hub 同步技能到各软件。当用户说「同步 
 license: MIT
 metadata:
   author: Skills Hub Team
-  version: "1.1.0"
+  version: "1.1.1"
   tags:
     - sync
     - skills-hub
@@ -13,6 +13,8 @@ metadata:
 ---
 
 # Skills Hub 技能同步（`skill-hub-sync`）
+
+此独立脚本供旧版使用。与 Skills Hub 2.7.1 共用数据库旁的同步锁。预览只读，遇到 SYNC_BUSY 等待现有任务完成，遇到 SYNC_LOCK_UNAVAILABLE 先核对数据库目录权限。不要删除锁文件或绕过同步锁。
 
 ## 这个 skill 要解决的问题
 

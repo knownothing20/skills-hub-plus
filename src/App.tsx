@@ -32,7 +32,7 @@ import SkillDetailView from './components/skills/SkillDetailView'
 import { listen } from '@tauri-apps/api/event'
 import CentralLibraryView from './components/skills/CentralLibraryView'
 import { describeMirrorFailure } from './components/skills/mirrorErrors'
-import { describeSyncAll, isSyncAllStillRunning } from './components/skills/syncAllSummary'
+import { describeSyncAll, isSyncAllStillRunning, syncAllSeverity } from './components/skills/syncAllSummary'
 import TitleBar from './components/skills/TitleBar'
 import Sidebar from './components/skills/Sidebar'
 import LoadingOverlay from './components/skills/LoadingOverlay'
@@ -62,7 +62,7 @@ import WindowResizeHandles from './components/WindowResizeHandles'
 import { useDiscoveryScan } from './hooks/useDiscoveryScan'
 import { useBulkOperations } from './hooks/useBulkOperations'
 import { useSkillFilters } from './hooks/useSkillFilters'
-import { resolveProblemFilter } from './hooks/problemFilter'
+import { resolveProblemFilter, summarizeDeferred } from './hooks/problemFilter'
 import { useTagOperations } from './hooks/useTagOperations'
 import { useSkillImport } from './hooks/useSkillImport'
 import { useToolSync } from './hooks/useToolSync'
@@ -131,15 +131,18 @@ function App() {
   const {
     staleStatuses,
     staleBySkillTool,
-    staleCount,
     staleMirrors,
-    staleMirrorCount,
-    refreshStaleMirrors,
+    deferredIds,
+    refreshDeferred,
     autoRefreshEnabled,
     setAutoRefresh: setStaleAutoRefresh,
     refreshOne: refreshStaleOne,
     refreshStaleStatus,
   } = useStaleCopies(overview, refreshLibraryHealth)
+  const { names: deferredNames, staleCount, staleMirrorCount } = useMemo(
+    () => summarizeDeferred(managedSkills, deferredIds, staleStatuses, staleMirrors),
+    [managedSkills, deferredIds, staleStatuses, staleMirrors],
+  )
 
   const handleAutoRefreshStaleChange = useCallback(
     async (next: boolean) => {
@@ -203,9 +206,9 @@ function App() {
 
   // An explicit user refresh bypasses the display cache.
   const refreshAll = useCallback(async () => {
-    await loadManagedSkills()
+    await Promise.all([loadManagedSkills(), refreshDeferred()])
     forceOverview()
-  }, [loadManagedSkills, forceOverview])
+  }, [loadManagedSkills, refreshDeferred, forceOverview])
 
   // 全库「以最新为准」同步：后端 reconcile_all 会比对每个技能的基线，
   // 采纳唯一偏离的那一份，再铺给母库与其余副本。母库在这里没有特权。
@@ -217,19 +220,25 @@ function App() {
     try {
       // 后台事件线程执行，跟进完稳定复核才回报，结果分类见 describeSyncAll。
       const report = await invokeTauri<FullSyncReportDto>('reconcile_all_now', {})
-      setSuccessToastMessage(describeSyncAll(report, t))
-      await loadManagedSkills()
+      const severity = syncAllSeverity(report)
+      toast[severity](describeSyncAll(report, t), { duration: severity === 'success' ? 3200 : 8000 })
+      await Promise.all([loadManagedSkills(), refreshDeferred()])
       refreshLibraryHealth()
     } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err)
       if (isSyncAllStillRunning(err)) {
-        setSuccessToastMessage(t('status.syncAllTimeout'))
+        toast.info(t('status.syncAllTimeout'), { duration: 6000 })
+      } else if (raw.startsWith('SYNC_BUSY|')) {
+        toast.warning(t('status.syncAllBusy'), { duration: 6000 })
+      } else if (raw.startsWith('SYNC_UNAVAILABLE|')) {
+        toast.error(t('status.syncAllUnavailable'), { duration: 6000 })
       } else {
-        setError(err instanceof Error ? err.message : String(err))
+        setError(raw)
       }
     } finally {
       setSyncAllBusy(false)
     }
-  }, [loadManagedSkills, refreshLibraryHealth, setError, setSuccessToastMessage, syncAllBusy, t])
+  }, [loadManagedSkills, refreshDeferred, refreshLibraryHealth, syncAllBusy, t])
 
   // 后台同步完副本后会让界面重新拉一次数据
   useEffect(() => {
@@ -414,25 +423,6 @@ function App() {
     )
   }, [libraryHealth, refreshLibraryHealth, t, toolLabelById])
 
-  const handleStaleCountClick = useCallback(() => {
-    if (staleStatuses.length === 0) {
-      void refreshStaleStatus()
-      return
-    }
-    const lines = staleStatuses
-      .slice(0, 8)
-      .map(
-        (status) =>
-          `${status.skill_name}: ${status.tool_label} · ${t(`stale.verdict.${status.verdict}`)}`,
-      )
-    const more =
-      staleStatuses.length > 8 ? `\n+${staleStatuses.length - 8}` : ''
-    toast.warning(t('stale.detailsTitle', { count: staleStatuses.length }), {
-      description: `${lines.join('\n')}${more}`,
-      duration: 8000,
-    })
-  }, [staleStatuses, refreshStaleStatus, t])
-
   const sharedToolIdsByToolId = useMemo(() => {
     // toolId -> all toolIds that share the same skills_dir.
     const byDir: Record<string, string[]> = {}
@@ -548,35 +538,32 @@ function App() {
     [staleMirrors],
   )
 
-  // 有问题的技能：断链 / 副本落后或手改 / 母库落后 —— 排序时统一置顶
+  // 仪表盘和筛选使用同一批技能，避免同一技能因多个问题重复计数。
   const problemSkillNames = useMemo(() => {
-    const names = new Set<string>()
+    const names = new Set(deferredNames)
+    for (const skill of managedSkills) {
+      const state = getSkillSyncState(skill)
+      if (state === 'source-error' || state === 'partial' || state === 'failed') names.add(skill.name)
+    }
     for (const skill of libraryHealth?.skills ?? []) {
       if (skill.broken && skill.broken.length > 0) names.add(skill.name)
     }
-    for (const key of staleBySkillTool.keys()) {
-      const name = key.split('/')[0]
-      if (name) names.add(name)
-    }
+    for (const status of staleStatuses) names.add(status.skill_name)
     for (const mirror of staleMirrors) {
       names.add(mirror.name)
     }
     return names
-  }, [libraryHealth, staleBySkillTool, staleMirrors])
+  }, [deferredNames, managedSkills, libraryHealth, staleStatuses, staleMirrors])
 
-  // 点健康栏的数字时，列表只显示有问题的技能；再点一次恢复。
-  //
-  // 这里存的是「是否启用」的开关，不是那一刻的问题清单快照：快照一旦冻结，
-  // 后台把副本/母库修好之后列表仍挂着旧名字——用户看到「6 个问题」却点不出
-  // 任何问题，只有手动 F5 才恢复。改为每次渲染都用实时的 problemSkillNames
-  // 过滤，问题修完自动清空（顺带让横幅上的计数同步变化）。
-  const [problemFilterOn, setProblemFilterOn] = useState(false)
-  const toggleProblemFilter = useCallback(() => {
-    setProblemFilterOn((prev) => !prev)
-  }, [])
-  const clearProblemFilter = useCallback(() => setProblemFilterOn(false), [])
-  // 过滤集合每次渲染都取自实时的 problemSkillNames；问题修完自动放开。
-  const onlyProblemFilter = resolveProblemFilter(problemFilterOn, problemSkillNames)
+  // 健康栏只保存当前筛选类型，名单随后台扫描实时更新。
+  const [problemFilter, setProblemFilter] = useState<'issues' | 'deferred' | null>(null)
+  const onlyProblemFilter = resolveProblemFilter(
+    problemFilter !== null,
+    problemFilter === 'deferred' ? deferredNames : problemSkillNames,
+  )
+  useEffect(() => {
+    if (!onlyProblemFilter) setProblemFilter(null)
+  }, [onlyProblemFilter])
 
   const {
     searchQuery,
@@ -592,6 +579,7 @@ function App() {
     includeUntagged,
     visibleSkills,
     untaggedCount,
+    resetFilters,
     handleToggleTagFilter,
     handleToggleUntaggedFilter,
     handleClearTagFilters,
@@ -603,6 +591,15 @@ function App() {
     problemSkillNames,
     onlyProblemFilter,
   })
+
+  const toggleProblemFilter = (filter: 'issues' | 'deferred') => {
+    if (problemFilter === filter) {
+      setProblemFilter(null)
+      return
+    }
+    resetFilters()
+    setProblemFilter(filter)
+  }
 
   const {
     tags,
@@ -1180,10 +1177,7 @@ function App() {
   ).length
   const projectSkillCount = managedSkills.length - globalSkillCount
   const enabledSkillCount = managedSkills.filter((skill) => skill.enabled !== false).length
-  const syncIssueCount = managedSkills.filter((skill) => {
-    const state = getSkillSyncState(skill)
-    return state === 'source-error' || state === 'partial' || state === 'failed'
-  }).length
+  const syncIssueCount = problemSkillNames.size
   const unsyncedSkillCount = managedSkills.filter(
     (skill) => getSkillSyncState(skill) === 'idle',
   ).length
@@ -1274,7 +1268,8 @@ function App() {
                   className="dashboard-status-button"
                   type="button"
                   disabled={syncIssueCount === 0}
-                  onClick={() => handleViewChange('myskills')}
+                  onClick={() => toggleProblemFilter('issues')}
+                  aria-pressed={problemFilter === 'issues'}
                   aria-label={
                     syncIssueCount > 0
                       ? `${dashboardSyncStatus.label}，${t('stats.viewIssues')}`
@@ -1300,81 +1295,74 @@ function App() {
                 <button type="button" onClick={() => handleManagementTabChange('bots')}><Bot size={16} />{t('manageTabs.bots')} {botCount}</button>
                 <button type="button" onClick={() => handleManagementTabChange('accounts')}><Users size={16} />{t('manageTabs.accounts')} {accountCount}</button>
               </div>
-              <button
-                type="button"
-                className={`library-health-bar${libraryHealth.summary.broken_targets > 0 ? ' has-broken' : ''}`}
-                onClick={handleHealthBarClick}
+              <div
+                role="group"
                 aria-label={t('health.title')}
-                title={
-                  libraryHealth.summary.broken_targets > 0
-                    ? t('health.brokenDetailsTitle', {
-                        count: libraryHealth.summary.broken_targets,
-                      })
-                    : t('health.refreshTitle')
-                }
+                className={`library-health-bar${libraryHealth.summary.broken_targets > 0 ? ' has-broken' : ''}`}
               >
-                <span className="library-health-item">
-                  {t('health.total', { count: libraryHealth.summary.total })}
-                </span>
-                <span className="library-health-sep" aria-hidden="true">·</span>
-                <span className="library-health-item is-ok">
-                  {t('health.synced', { count: libraryHealth.summary.synced_skills })}
-                </span>
-                <span className="library-health-sep" aria-hidden="true">·</span>
-                <span
-                  className={`library-health-item${libraryHealth.summary.broken_targets > 0 ? ' is-error' : ''}`}
+                <button
+                  type="button"
+                  className="library-health-summary"
+                  onClick={handleHealthBarClick}
+                  title={libraryHealth.summary.broken_targets > 0
+                    ? t('health.brokenDetailsTitle', { count: libraryHealth.summary.broken_targets })
+                    : t('health.refreshTitle')}
                 >
-                  {t('health.broken', { count: libraryHealth.summary.broken_targets })}
-                </span>
+                  <span className="library-health-item">
+                    {t('health.total', { count: libraryHealth.summary.total })}
+                  </span>
+                  <span className="library-health-sep" aria-hidden="true">·</span>
+                  <span className="library-health-item is-ok">
+                    {t('health.synced', { count: libraryHealth.summary.synced_skills })}
+                  </span>
+                  <span className="library-health-sep" aria-hidden="true">·</span>
+                  <span className={`library-health-item${libraryHealth.summary.broken_targets > 0 ? ' is-error' : ''}`}>
+                    {t('health.broken', { count: libraryHealth.summary.broken_targets })}
+                  </span>
+                </button>
+                {deferredNames.size > 0 ? (
+                  <>
+                    <span className="library-health-sep" aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      className="library-health-item is-deferred"
+                      title={t('health.deferredTitle')}
+                      aria-pressed={problemFilter === 'deferred'}
+                      onClick={() => toggleProblemFilter('deferred')}
+                    >
+                      {t('health.deferred', { count: deferredNames.size })}
+                    </button>
+                  </>
+                ) : null}
                 <span className="library-health-sep" aria-hidden="true">·</span>
-                <span
+                <button
+                  type="button"
                   className={`library-health-item${staleCount > 0 ? ' is-stale' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  title={staleCount > 0 ? t('stale.detailsTitle', { count: staleCount }) : undefined}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    if (staleCount > 0) {
-                      toggleProblemFilter()
-                    } else {
-                      handleStaleCountClick()
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.stopPropagation()
-                      handleStaleCountClick()
-                    }
-                  }}
+                  title={staleCount > 0 ? t('stale.detailsTitle', { count: staleCount }) : t('health.refreshTitle')}
+                  onClick={() => staleCount > 0
+                    ? toggleProblemFilter('issues')
+                    : refreshLibraryHealth()}
                 >
                   {t('health.stale', { count: staleCount })}
-                </span>
+                </button>
                 <span className="library-health-sep" aria-hidden="true">·</span>
-                <span
+                <button
+                  type="button"
                   className={`library-health-item${staleMirrorCount > 0 ? ' is-stale' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  title={
-                    staleMirrorCount > 0
-                      ? t('stale.mirrorsDetailsTitle', { count: staleMirrorCount })
-                      : undefined
-                  }
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    if (staleMirrorCount === 0) {
-                      void refreshStaleMirrors()
-                      return
-                    }
-                    toggleProblemFilter()
-                  }}
+                  title={staleMirrorCount > 0
+                    ? t('stale.mirrorsDetailsTitle', { count: staleMirrorCount })
+                    : t('health.refreshTitle')}
+                  onClick={() => staleMirrorCount > 0
+                    ? toggleProblemFilter('issues')
+                    : refreshLibraryHealth()}
                 >
                   {t('health.mirror', { count: staleMirrorCount })}
-                </span>
+                </button>
                 <span className="library-health-sep" aria-hidden="true">·</span>
                 <span className="library-health-item is-muted">
                   {t('health.idle', { count: libraryHealth.summary.idle_skills })}
                 </span>
-              </button>
+              </div>
               <button
                 type="button"
                 className="filter-refresh-btn"
@@ -1387,13 +1375,18 @@ function App() {
               </div>
             ) : null}
             {onlyProblemFilter ? (
-              <div className="problem-filter-banner">
+              <div className={`problem-filter-banner${problemFilter === 'deferred' ? ' is-deferred' : ''}`}>
                 <span>
-                  {t('problemFilter.onlyProblems', {
+                  {t(problemFilter === 'deferred' ? 'problemFilter.onlyDeferred' : 'problemFilter.onlyProblems', {
                     count: onlyProblemFilter.size,
                   })}
                 </span>
-                <button type="button" onClick={clearProblemFilter}>
+                {problemFilter === 'deferred' ? (
+                  <button type="button" disabled={syncAllBusy} onClick={handleSyncAll}>
+                    {t(syncAllBusy ? 'status.syncAllRunning' : 'filter.syncAll')}
+                  </button>
+                ) : null}
+                <button type="button" onClick={() => setProblemFilter(null)}>
                   {t('problemFilter.showAll')}
                 </button>
               </div>

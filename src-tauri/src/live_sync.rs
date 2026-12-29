@@ -1,6 +1,7 @@
 //! Bounded event queue, debounced peer reconciliation and metadata-only audit.
 //! The filesystem is authoritative. Notifications are hints, never copy orders.
 use crate::core::{
+    bot_sync::{self, AutoSyncReport},
     content_hash, index_file, installer, library_health, onboarding,
     peer_sync::{self, ReconcileOutcome},
     skill_store::{SkillRecord, SkillStore},
@@ -20,6 +21,7 @@ use tauri::{Emitter, Manager};
 const QUIET: Duration = Duration::from_millis(850);
 const CONFIRM: Duration = Duration::from_secs(2);
 const AUDIT: Duration = Duration::from_secs(300);
+const WATCH_RETRY: Duration = Duration::from_secs(15);
 /// 手动全量同步最多跟进几轮稳定复核再回报；之后仍在写入的留给后台继续处理。
 const FULL_SYNC_ROUNDS: u8 = 4;
 /// 等待后台线程回报的上限。超时不取消同步，只是先告诉调用方「仍在进行」。
@@ -44,6 +46,10 @@ pub struct FullSyncReport {
     pub conflicts: usize,
     /// 读写出错；后台巡检会继续重试。
     pub failed: usize,
+    /// Bot counts are independent of skill counts and may overlap each other.
+    pub offline_bots: usize,
+    pub skipped_bots: usize,
+    pub bot_check_failed: bool,
 }
 
 impl FullSyncReport {
@@ -54,27 +60,66 @@ impl FullSyncReport {
             self.adopted, self.unchanged
         )];
         if self.pending > 0 {
-            parts.push(format!("{} 个仍在写入，稍后自动复核", self.pending));
+            parts.push(format!("{} 个待复核", self.pending));
         }
         if self.conflicts > 0 {
             parts.push(format!("{} 个需要你处理", self.conflicts));
         }
         if self.failed > 0 {
-            parts.push(format!("{} 个失败，稍后自动重试", self.failed));
+            parts.push(format!("{} 个失败", self.failed));
         }
-        format!("同步完成：{}", parts.join("；"))
+        if self.offline_bots > 0 {
+            parts.push(format!("{} 个 Bot 离线或未发现", self.offline_bots));
+        }
+        if self.skipped_bots > 0 {
+            parts.push(format!("跳过 {} 项 Bot 检查", self.skipped_bots));
+        }
+        if self.bot_check_failed {
+            parts.push("Bot 检查未完成".to_owned());
+        }
+        let title = if parts.len() == 1 {
+            "同步完成"
+        } else {
+            "同步结果"
+        };
+        format!("{title}：{}", parts.join("；"))
     }
 }
 
 /// 托管在 Tauri 状态里的请求入口。
 pub(crate) struct LiveSync {
     tx: mpsc::SyncSender<Msg>,
+    in_flight: Mutex<()>,
+    deferred: Mutex<Vec<String>>,
+}
+
+#[tauri::command]
+pub(crate) fn get_deferred_skill_ids(live: tauri::State<'_, LiveSync>) -> Vec<String> {
+    live.deferred
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn publish_deferred<R: tauri::Runtime>(app: &tauri::AppHandle<R>, ids: &BTreeSet<String>) {
+    let live = app.state::<LiveSync>();
+    let mut current = live.deferred.lock().unwrap_or_else(|e| e.into_inner());
+    if current.iter().ne(ids.iter()) {
+        *current = ids.iter().cloned().collect();
+        let payload = current.clone();
+        drop(current);
+        let _ = app.emit("deferred-skills-changed", payload);
+    }
 }
 
 /// 建立事件队列并启动事件线程。必须在界面可能发起同步请求之前调用。
 pub(crate) fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore) {
     let (tx, rx) = mpsc::sync_channel::<Msg>(512);
-    app.manage(LiveSync { tx: tx.clone() });
+    app.manage(LiveSync {
+        tx: tx.clone(),
+        in_flight: Mutex::new(()),
+        deferred: Mutex::default(),
+    });
     std::thread::spawn(move || run(app, store, tx, rx));
 }
 
@@ -86,13 +131,33 @@ pub(crate) fn request_full_sync<R: tauri::Runtime>(
     let live = app
         .try_state::<LiveSync>()
         .ok_or_else(|| anyhow::anyhow!("SYNC_UNAVAILABLE|live sync is not running"))?;
+    request_report(&live)
+}
+
+fn request_report(live: &LiveSync) -> anyhow::Result<FullSyncReport> {
+    let _request = live
+        .in_flight
+        .try_lock()
+        .map_err(|_| anyhow::anyhow!("SYNC_BUSY|full sync already running"))?;
     let (reply, report) = mpsc::channel();
     live.tx
-        .send(Msg::FullSync(reply))
-        .map_err(|_| anyhow::anyhow!("SYNC_UNAVAILABLE|live sync stopped"))?;
+        .try_send(Msg::FullSync(reply))
+        .map_err(|err| match err {
+            mpsc::TrySendError::Full(_) => anyhow::anyhow!("SYNC_BUSY|sync queue is full"),
+            mpsc::TrySendError::Disconnected(_) => {
+                anyhow::anyhow!("SYNC_UNAVAILABLE|live sync stopped")
+            }
+        })?;
     report
         .recv_timeout(FULL_SYNC_TIMEOUT)
-        .map_err(|_| anyhow::anyhow!("SYNC_TIMEOUT|sync is still running in the background"))
+        .map_err(|err| match err {
+            mpsc::RecvTimeoutError::Timeout => {
+                anyhow::anyhow!("SYNC_TIMEOUT|sync is still running in the background")
+            }
+            mpsc::RecvTimeoutError::Disconnected => {
+                anyhow::anyhow!("SYNC_UNAVAILABLE|live sync stopped")
+            }
+        })
 }
 
 /// 一个等待回报的全量同步请求。`ids` 在事件线程读到技能列表时才确定。
@@ -101,17 +166,28 @@ struct Waiter {
     ids: Option<BTreeSet<String>>,
     adopted: BTreeSet<String>,
     rounds: u8,
+    waiting: BTreeSet<String>,
 }
 
 fn summarize(ids: &BTreeSet<String>, adopted: &BTreeSet<String>, state: &State) -> FullSyncReport {
-    let mut report = FullSyncReport::default();
+    let bots = &state.bots;
+    let mut report = FullSyncReport {
+        offline_bots: bots.offline,
+        skipped_bots: bots.skipped,
+        bot_check_failed: bots.check_failed,
+        ..Default::default()
+    };
     for id in ids {
-        if state.failed.contains(id) {
+        if state.failed.contains(id) || bots.failed.contains(id) {
             report.failed += 1;
-        } else if state.conflicts.contains(id) {
+        } else if state.conflicts.contains(id) || bots.conflicts.contains(id) {
             report.conflicts += 1;
-        } else if state.retry.contains(id) {
+        } else if state.retry.contains(id) || bots.pending.contains(id) {
             report.pending += 1;
+        } else if bots.unavailable.contains(id) {
+            // A source can be unavailable *because* the peer is waiting
+            // for confirmation. Only stable, unavailable sources have failed.
+            report.failed += 1;
         } else if adopted.contains(id) {
             report.adopted += 1;
         } else {
@@ -122,17 +198,32 @@ fn summarize(ids: &BTreeSet<String>, adopted: &BTreeSet<String>, state: &State) 
 }
 
 /// 本轮同步之后，回报已经跟进完的请求；仍在复核的保留到下一轮。
-fn settle_waiters(waiters: &mut Vec<Waiter>, state: &State, ran: bool) {
+fn settle_waiters(waiters: &mut Vec<Waiter>, state: &mut State, checked: &BTreeSet<String>) {
     waiters.retain_mut(|w| {
         let Some(ids) = &w.ids else {
             return true;
         };
-        if ran {
-            w.rounds += 1;
-        }
-        let waiting = ids.iter().any(|id| state.retry.contains(id));
-        if !ids.is_empty() && (!ran || (waiting && w.rounds < FULL_SYNC_ROUNDS)) {
+        // Unrelated filesystem bursts are not confirmation rounds.
+        if !ids.is_empty() && (if w.rounds == 0 { ids } else { &w.waiting }).is_disjoint(checked) {
             return true;
+        }
+        w.rounds += 1;
+        if w.rounds < FULL_SYNC_ROUNDS {
+            // A Bot may be pending without a peer pending slot. Follow it only
+            // while a user is waiting. Afterwards the ordinary audit takes over.
+            for id in state.bots.pending.intersection(ids) {
+                if !state.bots.failed.contains(id)
+                    && !state.bots.conflicts.contains(id)
+                    && !state.failed.contains(id)
+                    && !state.conflicts.contains(id)
+                {
+                    state.retry.insert(id.clone());
+                }
+            }
+            w.waiting = ids.intersection(&state.retry).cloned().collect();
+            if !w.waiting.is_empty() {
+                return true;
+            }
         }
         let _ = w.reply.send(summarize(ids, &w.adopted, state));
         false
@@ -219,7 +310,9 @@ impl Index {
         if parent.parent().is_some() && parent.is_dir() {
             self.anchors.insert(parent.to_owned());
         }
-        if path.is_dir() && !self.roots.contains(parent) {
+        // This is the intended watch set, not a snapshot of existing folders.
+        // Keep missing peers across index rebuilds so an anchor can reattach them.
+        if !self.roots.contains(parent) {
             self.roots.insert(path.to_owned());
         }
     }
@@ -408,6 +501,24 @@ fn replaced_roots(structural: &BTreeSet<PathBuf>, roots: &BTreeSet<PathBuf>) -> 
         .collect()
 }
 
+fn reattach_replaced(
+    index: &Index,
+    structural: &BTreeSet<PathBuf>,
+    watching: &mut BTreeSet<PathBuf>,
+    mut attach: impl FnMut(&Path, bool) -> bool,
+) -> bool {
+    let mut complete = true;
+    for path in replaced_roots(structural, &index.roots) {
+        let watched = watching.remove(&path);
+        if attach(&path, watched) {
+            watching.insert(path);
+        } else {
+            complete = false;
+        }
+    }
+    complete
+}
+
 // Audit stamps are invalidation hints only. Actual decisions always compare
 // content and history, including edits that preserve size and modification time.
 fn stamp(root: &Path) -> (u64, bool) {
@@ -450,6 +561,7 @@ fn epoch() -> u64 {
 
 #[derive(Default)]
 struct State {
+    bots: AutoSyncReport,
     stamps: BTreeMap<String, (u64, bool)>,
     clean: Clean,
     conflicts: BTreeSet<String>,
@@ -485,6 +597,34 @@ impl State {
             );
         }
         dirty.append(&mut self.deferred);
+    }
+
+    /// An audit, paused account or overflow forces verification, but is not
+    /// evidence of a new edit to a held skill. Real filesystem hints and stamp
+    /// changes have already released their own IDs before this step.
+    fn filter_deferred(
+        &mut self,
+        dirty: &mut BTreeSet<String>,
+        known: &BTreeSet<String>,
+        full: bool,
+    ) {
+        self.deferred.retain(|id| known.contains(id));
+        if full {
+            self.release_deferred(dirty);
+        } else {
+            dirty.retain(|id| !self.deferred.contains(id));
+        }
+    }
+
+    fn alerts(&self) -> BTreeSet<String> {
+        self.failed
+            .iter()
+            .chain(&self.conflicts)
+            .chain(&self.bots.conflicts)
+            .chain(&self.bots.failed)
+            .chain(self.bots.unavailable.difference(&self.retry))
+            .cloned()
+            .collect()
     }
 
     // Only skip startup work for a previously clean *whole* peer set.
@@ -567,7 +707,6 @@ impl State {
     ) -> (BTreeSet<String>, BTreeSet<String>) {
         let mut verified = BTreeSet::new();
         let mut adopted_ids = BTreeSet::new();
-        let before = self.conflicts.clone();
         self.conflicts
             .retain(|id| skills.iter().any(|s| &s.id == id));
         let mut adopted = 0;
@@ -575,7 +714,7 @@ impl State {
         for skill in skills.iter().filter(|s| dirty.contains(&s.id)) {
             checked += 1;
             let id = &skill.id;
-            peer_sync::push_ignore_rules_to_targets(store, skill);
+            self.retry.remove(id);
             match peer_sync::reconcile_skill(store, skill, true) {
                 Ok(
                     ReconcileOutcome::Conflict { .. }
@@ -593,13 +732,14 @@ impl State {
                     if self.failed.insert(id.clone()) {
                         self.retry.insert(id.clone());
                     }
-                    self.conflicts.insert(id.clone());
+                    self.conflicts.remove(id);
                     log::warn!("[live] {} sync failed: {e:#}", skill.name);
                 }
                 Ok(outcome) => {
                     if peer_sync::is_pending(id)
                         || matches!(outcome, ReconcileOutcome::Initialized { .. })
                     {
+                        self.conflicts.remove(id);
                         self.retry.insert(id.clone());
                     } else {
                         self.failed.remove(id);
@@ -621,13 +761,7 @@ impl State {
                 }
             }
         }
-        if self.conflicts != before {
-            crate::update_tray_alert(app, !self.conflicts.is_empty());
-            if !self.conflicts.is_subset(&before) {
-                crate::notify_sync_conflict(app, self.conflicts.len());
-            }
-        }
-        if adopted > 0 || self.conflicts != before {
+        if adopted > 0 {
             let _ = app.emit("skills-updated", ());
         }
         if checked > 0 {
@@ -673,14 +807,37 @@ impl CentralScan {
                 waiting.insert(path, (digest, since));
                 continue;
             }
-            match installer::register_central(store, root, &name, false) {
+            match installer::register_if_idle(store, root, &name) {
                 Ok(_) => added.push(name),
+                Err(e) if e.to_string().starts_with("SYNC_BUSY|") => {
+                    waiting.insert(path, (digest, since));
+                }
                 Err(e) => log::warn!("[live] central registration {name}: {e:#}"),
             }
         }
         self.pending = waiting;
         Ok(added)
     }
+}
+
+fn make_watcher(
+    send: mpsc::SyncSender<Msg>,
+    dropped_in_watcher: Arc<Mutex<Lost>>,
+) -> Option<notify::RecommendedWatcher> {
+    notify::recommended_watcher(move |event: notify::Result<Event>| match event {
+        Ok(e) if matches!(e.kind, EventKind::Access(_)) => {}
+        Ok(e) if !e.need_rescan() && !e.paths.is_empty() && e.paths.len() <= LOST_PATHS => {
+            if let Err(
+                mpsc::TrySendError::Full(Msg::Fs(e)) | mpsc::TrySendError::Disconnected(Msg::Fs(e)),
+            ) = send.try_send(Msg::Fs(e))
+            {
+                lock_lost(&dropped_in_watcher).record(&e);
+            }
+        }
+        _ => lock_lost(&dropped_in_watcher).unknown = true,
+    })
+    .map_err(|err| log::warn!("Filesystem watcher unavailable: {err}"))
+    .ok()
 }
 
 fn run<R: tauri::Runtime>(
@@ -690,26 +847,7 @@ fn run<R: tauri::Runtime>(
     rx: mpsc::Receiver<Msg>,
 ) {
     let dropped = Arc::new(Mutex::new(Lost::default()));
-    let dropped_in_watcher = dropped.clone();
-    let send = tx.clone();
-    let mut watcher =
-        notify::recommended_watcher(move |event: notify::Result<Event>| match event {
-            Ok(e) if matches!(e.kind, EventKind::Access(_)) => {}
-            Ok(e) if !e.need_rescan() && !e.paths.is_empty() => {
-                if let Err(
-                    mpsc::TrySendError::Full(Msg::Fs(e))
-                    | mpsc::TrySendError::Disconnected(Msg::Fs(e)),
-                ) = send.try_send(Msg::Fs(e))
-                {
-                    lock_lost(&dropped_in_watcher).record(&e);
-                }
-            }
-            _ => lock_lost(&dropped_in_watcher).unknown = true,
-        })
-        .map_err(|err| log::warn!("Filesystem watcher unavailable: {err}"))
-        .ok();
-    // Keep the receiver connected even if the platform lacks a watcher.
-    let _keepalive = tx;
+    let mut watcher: Option<notify::RecommendedWatcher> = None;
     let mut waiters: Vec<Waiter> = Vec::new();
     let cache = app
         .state::<Arc<crate::core::overview::OverviewCache>>()
@@ -724,6 +862,9 @@ fn run<R: tauri::Runtime>(
     // Paths created, removed or renamed in the current batch.
     let mut structural = BTreeSet::new();
     let mut next_audit = Instant::now();
+    let mut rescan_after = next_audit;
+    let mut recovery = false;
+    let mut registry_retry = None;
     let mut next_registry_check = Instant::now();
     let mut registry = RegistryProbe::new(store.db_path().to_path_buf());
     let mut membership = Vec::new();
@@ -742,7 +883,7 @@ fn run<R: tauri::Runtime>(
             .fold(next_audit.min(next_registry_check), Instant::min);
         match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(Msg::Fs(event)) => {
-                if events.len() < 1024 {
+                if events.len() + event.paths.len() <= 1024 {
                     if is_structural(&event.kind) {
                         structural.extend(event.paths.iter().cloned());
                     }
@@ -762,6 +903,7 @@ fn run<R: tauri::Runtime>(
                     ids: None,
                     adopted: BTreeSet::new(),
                     rounds: 0,
+                    waiting: BTreeSet::new(),
                 });
             }
             Err(_) => {}
@@ -770,12 +912,23 @@ fn run<R: tauri::Runtime>(
         // that bailed out early (registry unavailable) until it is scheduled.
         let full = waiters.iter().any(|w| w.ids.is_none());
         let now = Instant::now();
+        if let Some(at) = registry_retry {
+            if now < at {
+                // Keep collecting hints without polling a broken DB on each event.
+                flush_at = Some(at);
+                retry_at = retry_at.map(|_| at);
+                confirm_at = confirm_at.map(|_| at);
+                next_registry_check = at;
+                continue;
+            }
+            registry_retry = None;
+        }
         // Dropped events with known paths are classified like any other event,
         // so only their own skills are rechecked. Only an unknown loss (watcher
         // error, rescan request, too many paths) falls back to the whole library.
         let lost = {
             let mut dropped = lock_lost(&dropped);
-            let unknown = std::mem::take(&mut dropped.unknown);
+            let unknown = now >= rescan_after && std::mem::take(&mut dropped.unknown);
             let paths = std::mem::take(&mut dropped.paths);
             let moved = std::mem::take(&mut dropped.structural);
             if !unknown && !paths.is_empty() {
@@ -803,7 +956,16 @@ fn run<R: tauri::Runtime>(
                 }
             }
         }
-        let mut audit = now >= next_audit || lost || changed || full;
+        if lost {
+            rescan_after = now + WATCH_RETRY;
+            recovery = true;
+            // Unknown loss could include replacement of any root or anchor.
+            watcher = None;
+            watching.clear();
+            anchored.clear();
+            index.ignore.clear();
+        }
+        let mut audit = initial || now >= next_audit || recovery || changed || full;
         let mut discovery = audit || confirm_at.is_some_and(|at| now >= at);
         let flush = flush_at.is_some_and(|t| now >= t);
         if lost || flush {
@@ -814,16 +976,17 @@ fn run<R: tauri::Runtime>(
             // Match against the intended roots, not the live watches: a root
             // deleted earlier is no longer watched and must re-attach once the
             // parent anchor reports it was recreated.
-            let replaced = replaced_roots(&std::mem::take(&mut structural), &index.roots);
+            let replaced = std::mem::take(&mut structural);
             if let Some(ref mut w) = watcher {
-                for root in replaced {
-                    let _ = w.unwatch(&root);
-                    watching.remove(&root);
-                    // Still missing: the parent anchor reports the recreation.
-                    if root.is_dir() && w.watch(&root, RecursiveMode::Recursive).is_ok() {
-                        watching.insert(root.clone());
-                    }
-                    log::info!("[live] re-attached watcher: {}", root.display());
+                let complete =
+                    reattach_replaced(&index, &replaced, &mut watching, |root, watched| {
+                        if watched {
+                            let _ = w.unwatch(root);
+                        }
+                        root.is_dir() && w.watch(root, RecursiveMode::Recursive).is_ok()
+                    });
+                if !complete {
+                    next_audit = next_audit.min(now + WATCH_RETRY);
                 }
             }
             let batch = std::mem::take(&mut events);
@@ -866,7 +1029,8 @@ fn run<R: tauri::Runtime>(
             Ok(v) => v,
             Err(e) => {
                 log::warn!("Skill registry unavailable: {e}");
-                next_audit = now + Duration::from_secs(15);
+                next_audit = Instant::now() + WATCH_RETRY;
+                registry_retry = Some(next_audit);
                 continue;
             }
         };
@@ -874,23 +1038,27 @@ fn run<R: tauri::Runtime>(
             if let Ok(roots) = onboarding::live_roots(&store) {
                 sources = roots;
             }
-            if let Ok(next) = Index::load(&store, &skills, &sources) {
-                index = next;
-                if let Some(root) = central.filter(|p| installer::check_central(p).is_ok()) {
-                    index.discovery.insert(key(&root));
-                    index.roots.insert(root);
+            index = match Index::load(&store, &skills, &sources) {
+                Ok(next) => next,
+                Err(err) => {
+                    log::warn!("[live] peer index unavailable: {err:#}");
+                    next_audit = Instant::now() + WATCH_RETRY;
+                    registry_retry = Some(next_audit);
+                    continue;
                 }
+            };
+            if let Some(root) = central.filter(|p| installer::check_central(p).is_ok()) {
+                index.discovery.insert(key(&root));
+                index.roots.insert(root);
+            }
+            if watcher.is_none() && audit {
+                watcher = make_watcher(tx.clone(), dropped.clone());
             }
             if let Some(ref mut w) = watcher {
                 for path in watching.difference(&index.roots) {
                     let _ = w.unwatch(path);
                 }
                 watching.retain(|p| index.roots.contains(p));
-                for path in &index.roots {
-                    if !watching.contains(path) && w.watch(path, RecursiveMode::Recursive).is_ok() {
-                        watching.insert(path.clone());
-                    }
-                }
                 let anchors = index.uncovered_anchors();
                 for path in anchored.difference(&anchors) {
                     let _ = w.unwatch(path);
@@ -903,25 +1071,41 @@ fn run<R: tauri::Runtime>(
                         anchored.insert(path.clone());
                     }
                 }
+                // Arm parents before probing children, closing the creation race.
+                for path in &index.roots {
+                    if !watching.contains(path)
+                        && path.is_dir()
+                        && w.watch(path, RecursiveMode::Recursive).is_ok()
+                    {
+                        watching.insert(path.clone());
+                    }
+                }
+                if watching.len() != index.roots.len() || anchored.len() != anchors.len() {
+                    next_audit = next_audit.min(now + WATCH_RETRY);
+                }
             }
             if let Err(e) = state.discover(&app, &store, &sources) {
                 log::warn!("Discovery failed: {e}");
             }
         }
+        let known: BTreeSet<_> = skills.iter().map(|s| s.id.clone()).collect();
+        let previous_alerts = state.alerts();
         if audit {
             state.audit(&index, &mut dirty);
-            if initial && !lost {
+            if initial && !recovery {
                 state.restore(&checkpoint, &index, &mut dirty);
             }
-            if lost {
-                dirty.extend(skills.iter().map(|s| s.id.clone()));
+            state.forget_deferred(&dirty);
+            if recovery {
+                dirty.extend(known.iter().cloned());
+                recovery = false;
             }
             // The clean checkpoint predates any engine change. Recheck paused
             // copies against their saved fingerprint even if mtimes match.
             if let Ok(paused) = store.paused_bot_skills() {
                 dirty.extend(paused);
             }
-            next_audit = now
+            next_audit = Instant::now()
                 + if watcher.is_some()
                     && watching.len() == index.roots.len()
                     && anchored.len() == index.uncovered_anchors().len()
@@ -936,12 +1120,13 @@ fn run<R: tauri::Runtime>(
                 index.roots.len(),
                 dirty.len()
             );
+        } else {
+            state.forget_deferred(&dirty);
         }
         if full {
-            let ids: BTreeSet<String> = skills.iter().map(|s| s.id.clone()).collect();
-            dirty.extend(ids.iter().cloned());
+            dirty.extend(known.iter().cloned());
             for w in waiters.iter_mut().filter(|w| w.ids.is_none()) {
-                w.ids = Some(ids.clone());
+                w.ids = Some(known.clone());
             }
         }
         // An explicit request is the user's go-ahead even with auto refresh off.
@@ -949,9 +1134,8 @@ fn run<R: tauri::Runtime>(
             state.hold_startup_changes(&mut dirty);
         }
         initial = false;
-        state.forget_deferred(&dirty);
-        let refresh_bots = audit || discovery || !dirty.is_empty();
-        let ran = !dirty.is_empty();
+        state.filter_deferred(&mut dirty, &known, full);
+        publish_deferred(&app, &state.deferred);
         if !dirty.is_empty() {
             let (verified, adopted) = state.sync(&app, &store, &skills, &dirty);
             for w in &mut waiters {
@@ -988,17 +1172,28 @@ fn run<R: tauri::Runtime>(
             if before != state.clean {
                 index_file::save(&checkpoint, &state.clean);
             }
-            dirty.clear();
-            if !state.retry.is_empty() && retry_at.is_none() {
-                retry_at = Some(Instant::now() + CONFIRM);
-            }
         }
-        settle_waiters(&mut waiters, &state, ran);
-        // Reconcile membership after content sync so an edit never gets replaced on audit.
-        if refresh_bots {
-            if let Err(e) = crate::core::bot_sync::auto_sync(&store) {
-                log::warn!("[bots] automatic sync: {e}");
+        // Always collect Bot outcomes after the peer pass and before replying,
+        // including on empty libraries and on the last confirmation round.
+        state.bots = bot_sync::auto_sync_report(&store, &state.deferred).unwrap_or_else(|e| {
+            log::warn!("[bots] automatic sync: {e:#}");
+            AutoSyncReport {
+                check_failed: true,
+                ..Default::default()
             }
+        });
+        let alerts = state.alerts();
+        if alerts != previous_alerts {
+            crate::update_tray_alert(&app, !alerts.is_empty());
+            if !alerts.is_subset(&previous_alerts) {
+                crate::notify_sync_conflict(&app, alerts.len());
+            }
+            let _ = app.emit("skills-updated", ());
+        }
+        settle_waiters(&mut waiters, &mut state, &dirty);
+        dirty.clear();
+        if !state.retry.is_empty() && retry_at.is_none() {
+            retry_at = Some(Instant::now() + CONFIRM);
         }
     }
 }
@@ -1019,6 +1214,7 @@ mod tests {
                 ids,
                 adopted: BTreeSet::new(),
                 rounds: 0,
+                waiting: BTreeSet::new(),
             },
             rx,
         )
@@ -1116,6 +1312,106 @@ mod tests {
     }
 
     #[test]
+    fn full_queue_or_stopped_worker_rejects_the_request_without_waiting() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let live = LiveSync {
+            tx,
+            in_flight: Mutex::new(()),
+            deferred: Mutex::default(),
+        };
+        assert!(live
+            .tx
+            .try_send(Msg::Fs(Event::new(EventKind::Any)))
+            .is_ok());
+        assert!(request_report(&live)
+            .unwrap_err()
+            .to_string()
+            .starts_with("SYNC_BUSY|"));
+        drop(rx);
+        assert!(request_report(&live)
+            .unwrap_err()
+            .to_string()
+            .starts_with("SYNC_UNAVAILABLE|"));
+    }
+
+    #[test]
+    fn paused_or_rescan_hints_do_not_release_held_skills() {
+        let mut state = State::default();
+        let mut dirty = ids(&["a", "b", "deleted"]);
+        state.hold_startup_changes(&mut dirty);
+        let known = ids(&["a", "b", "other"]);
+        dirty.insert("b".into()); // actual file edit
+        state.forget_deferred(&dirty);
+        dirty.extend(known.iter().cloned()); // loss or repeated paused-account audit
+        state.filter_deferred(&mut dirty, &known, false);
+        assert_eq!(state.deferred, ids(&["a"]));
+        assert_eq!(dirty, ids(&["b", "other"]));
+        state.filter_deferred(&mut dirty, &known, true);
+        assert_eq!(dirty, known);
+        assert!(state.deferred.is_empty());
+    }
+
+    #[test]
+    fn missing_peer_recreation_rearms_across_batches_and_index_reloads() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let peer = temp.path().join("demo");
+        let reload = || {
+            let mut index = Index::default();
+            index.add_peer(&peer, false);
+            index.paths.insert(key(&peer), (peer.clone(), "s".into()));
+            index
+        };
+        let mut index = reload();
+        let mut watching = BTreeSet::new();
+        let paths = BTreeSet::from([peer.clone()]);
+        for _ in 0..2 {
+            std::fs::create_dir(&peer)?;
+            std::fs::write(peer.join("SKILL.md"), "created before reattach")?;
+            let mut lost = Lost::default();
+            lost.record(
+                &Event::new(EventKind::Create(notify::event::CreateKind::Folder))
+                    .add_path(peer.clone()),
+            );
+            assert!(reattach_replaced(
+                &index,
+                &lost.structural,
+                &mut watching,
+                |root, was_attached| {
+                    assert!(!was_attached);
+                    root.is_dir()
+                }
+            ));
+            assert_eq!(watching, paths);
+            let mut dirty = BTreeSet::new();
+            for path in lost.paths {
+                index.classify(&path, &mut dirty);
+            }
+            assert_eq!(dirty, ids(&["s"]));
+            // A failed replacement attach must also switch to the short audit.
+            assert!(!reattach_replaced(
+                &index,
+                &paths,
+                &mut watching,
+                |_, previously_watched| {
+                    assert!(previously_watched);
+                    false
+                }
+            ));
+            assert!(watching.is_empty());
+            std::fs::remove_file(peer.join("SKILL.md"))?;
+            std::fs::remove_dir(&peer)?;
+            assert!(!reattach_replaced(
+                &index,
+                &paths,
+                &mut watching,
+                |root, _| root.is_dir()
+            ));
+            index = reload();
+        }
+        Ok(())
+    }
+
+    #[test]
     fn directly_watched_peers_get_a_bounded_parent_anchor() {
         let tmp = tempfile::tempdir().unwrap();
         let tool = tmp.path().join("tool").join("skills");
@@ -1131,7 +1427,7 @@ mod tests {
         index.add_peer(&missing, false);
         index.add_peer(&discovered, false);
         assert!(index.roots.contains(&peer));
-        assert!(!index.roots.contains(&missing));
+        assert!(index.roots.contains(&missing));
         assert!(index.roots.contains(&discovered_root));
         // One non-recursive anchor covers both peers, so recreating the missing
         // one is reported too. Discovery roots are already watched recursively.
@@ -1166,8 +1462,68 @@ mod tests {
                 pending: 1,
                 conflicts: 1,
                 failed: 1,
+                ..Default::default()
             }
         );
+    }
+
+    #[test]
+    fn bot_outcomes_take_precedence_once_per_skill_and_keep_unknown_separate() {
+        let mut state = State::default();
+        state.conflicts.insert("a".into());
+        state.bots = AutoSyncReport {
+            failed: ids(&["a", "b"]),
+            unavailable: ids(&["c", "d"]),
+            conflicts: ids(&["b", "c"]),
+            pending: ids(&["c", "d"]),
+            offline: 2,
+            skipped: 1,
+            check_failed: true,
+        };
+        let report = summarize(
+            &ids(&["a", "b", "c", "d", "e", "f"]),
+            &ids(&["a", "e"]),
+            &state,
+        );
+        assert_eq!(
+            report,
+            FullSyncReport {
+                failed: 2,
+                conflicts: 1,
+                pending: 1,
+                adopted: 1,
+                unchanged: 1,
+                offline_bots: 2,
+                skipped_bots: 1,
+                bot_check_failed: true,
+            }
+        );
+        let text = report.tray_summary();
+        assert!(text.contains("2 个 Bot 离线或未发现") && text.contains("跳过 1 项 Bot 检查"));
+        assert!(text.contains("Bot 检查未完成") && !text.contains("同步完成"));
+        let json = serde_json::to_value(report).unwrap();
+        assert_eq!(json["offlineBots"], 2);
+        assert_eq!(json["skippedBots"], 1);
+        assert_eq!(json["botCheckFailed"], true);
+    }
+
+    #[test]
+    fn bot_only_pending_waits_for_recheck_without_an_endless_retry() {
+        let mut state = State::default();
+        state.bots.pending = ids(&["a"]);
+        let (w, rx) = waiter(Some(ids(&["a", "b"])));
+        let mut waiters = vec![w];
+        for _ in 1..FULL_SYNC_ROUNDS {
+            state.retry.clear();
+            settle_waiters(&mut waiters, &mut state, &ids(&["a"]));
+            assert_eq!(state.retry, ids(&["a"]));
+            settle_waiters(&mut waiters, &mut state, &ids(&["b"]));
+            assert!(rx.try_recv().is_err());
+        }
+        state.retry.clear();
+        settle_waiters(&mut waiters, &mut state, &ids(&["a"]));
+        assert_eq!(rx.try_recv().unwrap().pending, 1);
+        assert!(state.retry.is_empty() && waiters.is_empty());
     }
 
     #[test]
@@ -1177,13 +1533,13 @@ mod tests {
         let (w, rx) = waiter(Some(ids(&["a", "b"])));
         let mut waiters = vec![w];
         // A wake-up that synced nothing never counts as a round.
-        settle_waiters(&mut waiters, &state, false);
-        settle_waiters(&mut waiters, &state, true);
+        settle_waiters(&mut waiters, &mut state, &BTreeSet::new());
+        settle_waiters(&mut waiters, &mut state, &ids(&["a"]));
         assert_eq!(waiters.len(), 1);
         assert!(rx.try_recv().is_err());
         state.retry.clear();
         waiters[0].adopted.insert("a".into());
-        settle_waiters(&mut waiters, &state, true);
+        settle_waiters(&mut waiters, &mut state, &ids(&["a"]));
         assert!(waiters.is_empty());
         assert_eq!(
             rx.try_recv().unwrap(),
@@ -1202,10 +1558,10 @@ mod tests {
         let (w, rx) = waiter(Some(ids(&["a"])));
         let mut waiters = vec![w];
         for _ in 1..FULL_SYNC_ROUNDS {
-            settle_waiters(&mut waiters, &state, true);
+            settle_waiters(&mut waiters, &mut state, &ids(&["a"]));
         }
         assert_eq!(waiters.len(), 1);
-        settle_waiters(&mut waiters, &state, true);
+        settle_waiters(&mut waiters, &mut state, &ids(&["a"]));
         assert!(waiters.is_empty());
         assert_eq!(rx.try_recv().unwrap().pending, 1);
 
@@ -1213,7 +1569,7 @@ mod tests {
         let (empty, empty_rx) = waiter(Some(BTreeSet::new()));
         let (queued, _queued_rx) = waiter(None);
         let mut waiters = vec![empty, queued];
-        settle_waiters(&mut waiters, &state, false);
+        settle_waiters(&mut waiters, &mut state, &BTreeSet::new());
         assert_eq!(empty_rx.try_recv().unwrap(), FullSyncReport::default());
         assert_eq!(waiters.len(), 1);
         assert!(waiters[0].ids.is_none());
@@ -1235,7 +1591,7 @@ mod tests {
         };
         assert_eq!(
             mixed.tray_summary(),
-            "同步完成：采纳 2 个，无变化 5 个；1 个仍在写入，稍后自动复核；2 个需要你处理；3 个失败，稍后自动重试"
+            "同步结果：采纳 2 个，无变化 5 个；1 个待复核；2 个需要你处理；3 个失败"
         );
     }
     #[test]

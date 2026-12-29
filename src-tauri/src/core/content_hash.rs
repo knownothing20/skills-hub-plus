@@ -131,7 +131,13 @@ pub(crate) fn is_entry_ignored(root: &Path, entry: &DirEntry, rules: &[String]) 
 /// `peer_sync::snapshot_with_time` 早在算版本字母时就 `sort_by(rel)` 了，
 /// 两套口径本该一致；这里补上排序，正是让「落后」与「A/B」看同一件事。
 pub fn hash_dir(path: &Path) -> Result<String> {
-    let rules = load_ignore_patterns(path);
+    hash_dir_with_rules(path, &[])
+}
+
+/// Preview the same exclusions as a rules merge without writing to a peer.
+pub(crate) fn hash_dir_with_rules(path: &Path, extra: &[String]) -> Result<String> {
+    let mut rules = load_ignore_patterns(path);
+    rules.extend_from_slice(extra);
 
     // 先收集、排序，再算哈希：顺序必须由内容本身决定，不能由文件系统决定。
     let mut entries: Vec<(String, bool, PathBuf)> = Vec::new();

@@ -478,10 +478,31 @@
 .library-health-bar.has-broken:hover { background: color-mix(in srgb, var(--status-error) 5%, transparent); }
 .library-health-bar.has-broken:focus-visible { outline-color: var(--status-error); }
 .library-health-item { display: inline-flex; align-items: center; white-space: nowrap; }
-.library-health-item.is-stale {
-  color: var(--status-error);
-  font-weight: 600;
+.library-health-bar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  padding: 2px 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
+}
+.library-health-bar button:focus-visible,
+.problem-filter-banner button:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+.library-health-bar button.is-stale { color: var(--status-error); font-weight: 600; }
+.library-health-bar button.is-deferred {
+  font-weight: 600;
+  color: var(--status-warning);
+}
+.library-health-bar button.is-deferred:hover,
+.library-health-bar button[aria-pressed="true"] {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .library-health-item.is-stale:hover { text-decoration: underline; }
 .library-health-item.is-ok { color: var(--status-success); }
@@ -2614,6 +2635,27 @@
 .problem-filter-banner button:hover {
   background: rgba(226, 75, 74, .10);
 }
+.problem-filter-banner.is-deferred {
+  flex-wrap: wrap;
+  background: var(--warning-soft-bg);
+  border-color: var(--warning-soft-border);
+  color: var(--text-primary);
+}
+.problem-filter-banner.is-deferred > span { flex: 1 1 260px; }
+.problem-filter-banner.is-deferred button {
+  margin-left: 0;
+  white-space: nowrap;
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  background: var(--bg-panel);
+}
+.problem-filter-banner.is-deferred button:first-of-type {
+  background: var(--accent-primary);
+  color: var(--accent-primary-fg);
+  border-color: var(--accent-primary);
+}
+.problem-filter-banner.is-deferred button:hover:not(:disabled) { filter: brightness(.94); }
+.problem-filter-banner.is-deferred button:disabled { opacity: .6; cursor: default; }
 
 /* 母库徽标上的版本字母：A 红色表示母库已是最新，其余灰色表示停在旧版 */
 .skill-central-badge .central-alert.is-version {

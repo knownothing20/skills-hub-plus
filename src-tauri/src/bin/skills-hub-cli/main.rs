@@ -7,10 +7,14 @@
 //! 与 GUI 的关系：**共用同一份实现**，不是另写一套同步算法。DB 路径、`.skillignore`
 //! 语义、对等模型的三方比对全部一致，因此两者永远不会给出不同结论。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use app_lib::core::peer_sync::{adopt_from, reconcile_skill, ReconcileOutcome};
+use app_lib::core::peer_sync::{
+    adopt_from_locked, lock_peer_sync, push_central, reconcile_skill_locked, PeerSyncGuard,
+    ReconcileOutcome,
+};
+use app_lib::core::skill_store::SkillStore;
 
 mod output;
 mod paths;
@@ -23,14 +27,14 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(code) => code,
         Err(err) => {
-            eprintln!("错误：{err}");
+            eprintln!("错误：{err:#}");
             ExitCode::FAILURE
         }
     }
 }
 
 fn usage() -> &'static str {
-    "skills-hub-cli —— Skills Hub 命令行同步
+    "skills-hub-cli —— Skills Hub 命令行同步\n同步能力：peer-sync-lock-v1
 
 用法：
   skills-hub-cli discover                只读列出母库待登记目录
@@ -102,7 +106,7 @@ fn run(args: &[String]) -> anyhow::Result<ExitCode> {
             !dry_run && rest.len() == 1,
             "Use bot-status for a read-only preview"
         );
-        let store = app_lib::core::skill_store::SkillStore::new(paths::resolve_db(db_override)?);
+        let store = SkillStore::new(paths::resolve_db(db_override)?);
         let change = if command == "bot-configure" {
             Some(serde_json::from_reader(std::io::stdin().lock())?)
         } else {
@@ -113,15 +117,19 @@ fn run(args: &[String]) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if matches!(command.as_str(), "bot-status" | "orca-status") {
-        let store = app_lib::core::skill_store::SkillStore::new(paths::resolve_db(db_override)?);
+        let store = SkillStore::read_only(paths::resolve_db(db_override)?);
         let view = app_lib::core::bot_sync::overview(&store, None, false)?;
         println!("{}", serde_json::to_string(&view)?);
         return Ok(ExitCode::SUCCESS);
     }
     if matches!(command.as_str(), "discover" | "register" | "distribute") {
-        use app_lib::core::{installer, skill_store::SkillStore};
-        // Avoid open_store / ensure_schema: previews must not run migrations.
-        let store = SkillStore::new(paths::resolve_db(db_override)?);
+        use app_lib::core::installer;
+        let db = paths::resolve_db(db_override)?;
+        let store = if dry_run || command == "discover" {
+            SkillStore::read_only(db)
+        } else {
+            SkillStore::new(db)
+        };
         anyhow::ensure!(
             central_override.is_none(),
             "Use the configured central root for registration and distribution"
@@ -153,19 +161,27 @@ fn run(args: &[String]) -> anyhow::Result<ExitCode> {
         println!("{result}");
         return Ok(ExitCode::SUCCESS);
     }
-    let mut ctx = Ctx::new(
-        paths::resolve_db(db_override)?,
-        central_override,
-        dry_run,
-        as_json,
-    )?;
+    let db = paths::resolve_db(db_override)?;
+    let write = !dry_run && matches!(command.as_str(), "pull" | "push" | "adopt");
+    let store = if write {
+        SkillStore::new(db)
+    } else {
+        SkillStore::read_only(db)
+    };
+    // Take the GUI's database-adjacent lock before any migrations, selection,
+    // target lookup or rule merge. Previews never create a lock file.
+    let guard = write.then(|| lock_peer_sync(&store)).transpose()?;
+    if write {
+        store.ensure_schema()?;
+    }
+    let mut ctx = Ctx::new(store, central_override, dry_run, as_json);
 
     match command.as_str() {
         "status" => cmd_status(&mut ctx),
-        "pull" => cmd_pull(&mut ctx, &rest[1..]),
-        "push" => cmd_push(&mut ctx, &rest[1..]),
+        "pull" => cmd_pull(&mut ctx, &rest[1..], guard.as_ref()),
+        "push" => cmd_push(&mut ctx, &rest[1..], guard.as_ref()),
         "diff" => cmd_diff(&mut ctx, &rest[1..]),
-        "adopt" => cmd_adopt(&mut ctx, &rest[1..]),
+        "adopt" => cmd_adopt(&mut ctx, &rest[1..], guard.as_ref()),
         other => {
             eprintln!("未知命令：{other}\n\n{}", usage());
             Ok(ExitCode::FAILURE)
@@ -211,7 +227,11 @@ fn cmd_status(ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 /// 进程，表永远是空的——传 `true` 会让每一次 `pull` 都停在「待确认」，看起来
 /// 什么也没做。GUI 的「立即同步」按钮同样是传 `false`（见 `reconcile_skill_now`），
 /// 因为两者都是用户显式发起的一次动作。回滚检测不受影响，仍在函数内部生效。
-fn cmd_pull(ctx: &mut Ctx, names: &[String]) -> anyhow::Result<ExitCode> {
+fn cmd_pull(
+    ctx: &mut Ctx,
+    names: &[String],
+    guard: Option<&PeerSyncGuard>,
+) -> anyhow::Result<ExitCode> {
     let targets = resolve::select_skills(ctx.store(), names)?;
     if targets.is_empty() {
         println!("没有匹配的技能。");
@@ -261,26 +281,26 @@ fn cmd_pull(ctx: &mut Ctx, names: &[String]) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    let guard = guard.ok_or_else(|| anyhow::anyhow!("SYNC_LOCK_REQUIRED"))?;
+    let mut failed = Vec::new();
     let (mut adopted, mut conflicts, mut unchanged) = (0usize, 0usize, 0usize);
     let mut conflict_names: Vec<String> = Vec::new();
 
-    for skill in &targets {
+    for mut skill in targets {
         // 母库记录脏了（路径为空或目录不在）时，reconcile_skill 会看不到母库，
         // 于是「收回母库」这一步静默失效。这里先确认母库在，才继续。
-        let central = ctx.central_dir_of(skill)?;
+        let central = ctx.central_dir_of(&skill)?;
         if !central.is_dir() {
             eprintln!(
                 "❌ {} 的母库目录不存在：{}\n   先用 --central 指定母库根目录，或检查该技能记录。",
                 skill.name,
                 central.display()
             );
+            failed.push(skill.name.clone());
             continue;
         }
-        // 先把规则对齐（双向并集），再比内容。顺序不能反：母库可能缺
-        // `.skillignore`（agentport 就是这样），此时副本里的 `local/` 会被当成
-        // 技能内容复制进母库。规则先到位，私有目录才会被正确判为「不是内容」。
-        app_lib::core::peer_sync::push_ignore_rules_to_targets(ctx.store(), skill);
-        match reconcile_skill(ctx.store(), skill, false) {
+        skill.central_path = central.to_string_lossy().into_owned();
+        match reconcile_skill_locked(guard, ctx.store(), &skill, false) {
             Ok(ReconcileOutcome::Adopted { from, updated }) => {
                 adopted += 1;
                 if !ctx.as_json {
@@ -326,6 +346,7 @@ fn cmd_pull(ctx: &mut Ctx, names: &[String]) -> anyhow::Result<ExitCode> {
             Ok(ReconcileOutcome::NoChange) => unchanged += 1,
             Err(err) => {
                 eprintln!("❌ {} 处理失败：{err:#}", skill.name);
+                failed.push(skill.name.clone());
             }
         }
     }
@@ -337,13 +358,21 @@ fn cmd_pull(ctx: &mut Ctx, names: &[String]) -> anyhow::Result<ExitCode> {
                 "adopted": adopted,
                 "conflicts": conflict_names,
                 "unchanged": unchanged,
+                "failed": failed,
             })
         );
     } else {
         println!();
-        println!("采纳 {adopted} 个，无变化 {unchanged} 个，需你决定 {conflicts} 个。");
+        println!(
+            "采纳 {adopted} 个，无变化 {unchanged} 个，需你决定 {conflicts} 个，失败 {} 个。",
+            failed.len()
+        );
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(if failed.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 /// `push`：把**母库**的内容推给内容不一致的副本。
@@ -354,81 +383,40 @@ fn cmd_pull(ctx: &mut Ctx, names: &[String]) -> anyhow::Result<ExitCode> {
 /// （创造者软件的原始目录），不是母库。用它做 push 会把「原件的旧内容」推给副本，
 /// 母库里较新的改动反而推不出去——正好与命令意图相反。这里直接拿母库做源，
 /// 语义干净：母库是什么，副本就变成什么。
-fn cmd_push(ctx: &mut Ctx, names: &[String]) -> anyhow::Result<ExitCode> {
+fn cmd_push(
+    ctx: &mut Ctx,
+    names: &[String],
+    guard: Option<&PeerSyncGuard>,
+) -> anyhow::Result<ExitCode> {
     let selected = resolve::select_skills(ctx.store(), names)?;
     if selected.is_empty() {
         println!("没有匹配的技能。");
         return Ok(ExitCode::SUCCESS);
     }
-
-    // (技能名, 工具标签, 副本路径, 母库路径)
-    let mut pending: Vec<(String, String, PathBuf, PathBuf)> = Vec::new();
-    for skill in &selected {
-        // 用 central_dir_of 而不是直接读记录：记录里的 central_path 可能是空的
-        // 或已失效，那样这里会静默跳过该技能、看起来「全部一致」。
-        let central = ctx.central_dir_of(skill)?;
-        if !central.is_dir() {
-            eprintln!(
-                "❌ {} 的母库目录不存在：{}（跳过）",
-                skill.name,
-                central.display()
-            );
-            continue;
-        }
-        // 规则先对齐：母库若缺 `.skillignore`，副本的 `local/` 会被当成内容推过去，
-        // 反过来母库的私有目录也一样。见 `push_ignore_rules_to_targets` 的说明。
-        app_lib::core::peer_sync::push_ignore_rules_to_targets(ctx.store(), skill);
-        let central_fp = fingerprint_of(&central);
-        for target in ctx.store().list_skill_targets(&skill.id)? {
-            if target.tool == app_lib::core::bot_sync::TOOL {
-                app_lib::core::bot_sync::verify_target(ctx.store(), &target)?;
-            }
-            let path = PathBuf::from(&target.target_path);
-            if !path.is_dir() || path.as_path() == central.as_path() {
-                continue;
-            }
-            if fingerprint_of(&path) == central_fp {
-                continue;
-            }
-            let label = if target.instance.is_empty() {
-                target.tool.clone()
+    let mut count = 0;
+    for mut skill in selected {
+        skill.central_path = ctx.central_dir_of(&skill)?.to_string_lossy().into_owned();
+        for (label, path) in push_central(guard, ctx.store(), &skill)? {
+            count += 1;
+            if guard.is_some() {
+                println!("✅ {}：母库 → {label}", skill.name);
             } else {
-                format!("{}#{}", target.tool, target.instance)
-            };
-            pending.push((skill.name.clone(), label, path, central.clone()));
-        }
-    }
-
-    if pending.is_empty() {
-        println!("所有副本都与母库一致，无需推送。");
-        return Ok(ExitCode::SUCCESS);
-    }
-    if ctx.dry_run {
-        for (name, label, path, _) in &pending {
-            println!("将推送 {name}：母库 → {label}（{}）", path.display());
-        }
-        println!("（--dry-run：未写入任何文件）");
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    let mut pushed = 0usize;
-    for (name, label, path, central) in &pending {
-        match app_lib::core::sync_engine::sync_dir_copy_with_overwrite(central, path, true) {
-            Ok(_) => {
-                pushed += 1;
-                println!("✅ {name}：母库 → {label}");
+                println!(
+                    "将推送 {}：母库 → {label}（{}）",
+                    skill.name,
+                    path.display()
+                );
             }
-            Err(err) => eprintln!("❌ {name}：母库 → {label} 失败：{err:#}"),
         }
     }
-    println!();
-    println!("推送 {pushed} 个副本。");
+    if guard.is_none() {
+        println!("（--dry-run：预计推送 {count} 个副本，未写入任何文件）");
+    } else if count == 0 {
+        println!("没有需要推送的已启用副本。");
+    } else {
+        println!("推送 {count} 个副本。");
+    }
     Ok(ExitCode::SUCCESS)
-}
-
-/// 目录指纹，口径与 `version_labels` 一致（应用 `.skillignore`、忽略生成物）。
-fn fingerprint_of(dir: &Path) -> String {
-    app_lib::core::content_hash::hash_dir(dir).unwrap_or_default()
 }
 
 /// `diff`：把某个技能各位置的文件清单与内容差异摊开，供人选。
@@ -447,7 +435,11 @@ fn cmd_diff(ctx: &mut Ctx, names: &[String]) -> anyhow::Result<ExitCode> {
 ///
 /// `--from` 除了工具名，也接受 `母库`（或 `central`）——把母库那一版铺回所有副本，
 /// 这是最保守的「以我为准」形式，也是唯一能主动回退副本改动的方式。
-fn cmd_adopt(ctx: &mut Ctx, args: &[String]) -> anyhow::Result<ExitCode> {
+fn cmd_adopt(
+    ctx: &mut Ctx,
+    args: &[String],
+    guard: Option<&PeerSyncGuard>,
+) -> anyhow::Result<ExitCode> {
     let Some(name) = args.first() else {
         eprintln!("用法：skills-hub-cli adopt <技能名> --from <工具名|母库> [--instance <实例>]");
         return Ok(ExitCode::FAILURE);
@@ -467,7 +459,8 @@ fn cmd_adopt(ctx: &mut Ctx, args: &[String]) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     };
 
-    let skill = resolve::find_skill_by_name(ctx.store(), name)?;
+    let mut skill = resolve::find_skill_by_name(ctx.store(), name)?;
+    skill.central_path = ctx.central_dir_of(&skill)?.to_string_lossy().into_owned();
     let path = if resolve::is_central_alias(&tool) {
         ctx.central_dir_of(&skill)?
     } else {
@@ -480,10 +473,54 @@ fn cmd_adopt(ctx: &mut Ctx, args: &[String]) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let updated = adopt_from(ctx.store(), &skill, &path)?;
+    let guard = guard.ok_or_else(|| anyhow::anyhow!("SYNC_LOCK_REQUIRED"))?;
+    let updated = adopt_from_locked(guard, ctx.store(), &skill, &path)?;
     println!("✅ 以 {tool} 为准，更新了 {updated} 处位置（含母库）。");
     if updated == 0 {
         println!("   所有位置本来就与 {tool} 一致，无需改动。");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_neither_migrates_nor_locks_and_write_fails_closed() -> anyhow::Result<()> {
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let db = tmp.path().join("test.db");
+        let lock = tmp.path().join("peer-sync.lock");
+        let execute = |command: &str, dry: bool| {
+            let mut args = vec![
+                command.to_owned(),
+                "--db".to_owned(),
+                db.to_string_lossy().into_owned(),
+            ];
+            if dry {
+                args.push("--dry-run".to_owned());
+            }
+            run(&args)
+        };
+        fs::write(&db, [])?;
+        let before = fs::read(&db)?;
+        // An empty DB has no skills table. The read must fail without migrating.
+        assert!(execute("push", true).is_err());
+        assert_eq!(fs::read(&db)?, before);
+        assert!(!lock.exists());
+        SkillStore::new(db.clone()).ensure_schema()?;
+        let before = fs::read(&db)?;
+        for command in ["push", "pull", "status"] {
+            assert_eq!(execute(command, true)?, ExitCode::SUCCESS);
+        }
+        assert!(!lock.exists());
+        fs::create_dir(&lock)?;
+        assert_eq!(execute("push", true)?, ExitCode::SUCCESS);
+        let err = execute("push", false).unwrap_err();
+        assert!(err.to_string().starts_with("SYNC_LOCK_UNAVAILABLE|"));
+        assert_eq!(fs::read(&db)?, before);
+        assert!(usage().contains("peer-sync-lock-v1"));
+        Ok(())
+    }
 }

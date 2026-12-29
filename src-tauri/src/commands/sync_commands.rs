@@ -128,8 +128,12 @@ fn existing_instances_of(tool: &str) -> Vec<crate::core::tool_adapters::SkillRoo
 /// AgentPort 事故正是这么丢的 8 份配置。
 ///
 /// 返回是否真的写了文件。只补副本缺的行，已存在的一律保留，包括注释。
-pub fn merge_skillignore_into_target(central_rules: &str, target_dir: &std::path::Path) -> bool {
-    crate::core::sync_engine::merge_ignore_rules(central_rules, target_dir)
+fn merge_skillignore_into_target(
+    guard: &crate::core::peer_sync::PeerSyncGuard,
+    central_rules: &str,
+    target_dir: &std::path::Path,
+) -> anyhow::Result<bool> {
+    crate::core::sync_engine::merge_ignore_rules(guard, central_rules, target_dir)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -207,6 +211,15 @@ pub(super) fn register_reconciled_target(
 }
 
 pub fn auto_reconcile_skill_targets(
+    store: &SkillStore,
+    filter_skill_id: Option<&str>,
+) -> anyhow::Result<usize> {
+    let guard = crate::core::peer_sync::lock_peer_sync(store)?;
+    auto_reconcile_skill_targets_locked(&guard, store, filter_skill_id)
+}
+
+pub(super) fn auto_reconcile_skill_targets_locked(
+    guard: &crate::core::peer_sync::PeerSyncGuard,
     store: &SkillStore,
     filter_skill_id: Option<&str>,
 ) -> anyhow::Result<usize> {
@@ -300,7 +313,7 @@ pub fn auto_reconcile_skill_targets(
                 // 下发不下去，而内容哈希又把 .skillignore 本身排除在外
                 // （DEFAULT_IGNORES），所以两边规则不一致时完全看不出来。
                 if let Some(ref ignore_str) = central_ignore_content {
-                    merge_skillignore_into_target(ignore_str, &target_path);
+                    merge_skillignore_into_target(guard, ignore_str, &target_path)?;
                 }
 
                 if target_has_same_content(&central_path, &target_path)
@@ -349,6 +362,7 @@ pub fn sync_skill_to_tool_impl(
     target_instance: &str,
 ) -> anyhow::Result<SyncResultDto> {
     let _mutation_guard = lock_central_mutation()?;
+    let sync_guard = crate::core::peer_sync::lock_peer_sync(store)?;
     let skill = store
         .get_skill_by_id(skill_id)?
         .ok_or_else(|| anyhow::anyhow!("skill not found"))?;
@@ -508,9 +522,10 @@ pub fn sync_skill_to_tool_impl(
             || is_source_path
             || requested_mode.is_some();
         let sync_res = if let Some(m) = requested_mode {
-            sync_dir_with_mode_with_overwrite(m, &managed_source, &target, overwrite)
+            sync_dir_with_mode_with_overwrite(&sync_guard, m, &managed_source, &target, overwrite)
         } else if runtime_tool.is_custom {
             sync_dir_with_mode_with_overwrite(
+                &sync_guard,
                 runtime_tool.sync_mode,
                 &managed_source,
                 &target,
@@ -518,7 +533,7 @@ pub fn sync_skill_to_tool_impl(
             )
         } else {
             // auto：先尝试链接，失败再回退为物理副本
-            sync_dir_copy_with_overwrite(&managed_source, &target, overwrite)
+            sync_dir_copy_with_overwrite(&sync_guard, &managed_source, &target, overwrite)
         };
         match sync_res {
             Ok(result) => result,
@@ -1202,6 +1217,7 @@ where
     F: FnMut(&std::path::Path, &EnableTargetPlan) -> anyhow::Result<OwnedEnableTarget>,
 {
     let _mutation_guard = lock_central_mutation()?;
+    let _sync_guard = crate::core::peer_sync::lock_peer_sync(store)?;
     let skill = store
         .get_skill_by_id(skill_id)?
         .ok_or_else(|| anyhow::anyhow!("skill not found"))?;
@@ -1349,6 +1365,7 @@ pub async fn unsync_skill_from_tool(
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _mutation_guard = lock_central_mutation()?;
+        let _sync_guard = crate::core::peer_sync::lock_peer_sync(&store)?;
         let skill = store
             .get_skill_by_id(&skillId)?
             .ok_or_else(|| anyhow::anyhow!("skill not found"))?;
@@ -1615,6 +1632,7 @@ pub async fn promote_target_to_central(
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = lock_central_mutation()?;
+        let sync_guard = crate::core::peer_sync::lock_peer_sync(&store)?;
         let skill = store
             .get_skill_by_id(&skillId)?
             .ok_or_else(|| anyhow::anyhow!("skill not found"))?;
@@ -1647,12 +1665,12 @@ pub async fn promote_target_to_central(
 
             let dst_file = dst_dir.join(rel_path);
             if entry.file_type().is_dir() {
-                let _ = std::fs::create_dir_all(&dst_file);
+                std::fs::create_dir_all(&dst_file)?;
             } else if entry.file_type().is_file() {
                 if let Some(parent) = dst_file.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                    std::fs::create_dir_all(parent)?;
                 }
-                let _ = std::fs::copy(entry.path(), &dst_file);
+                std::fs::copy(entry.path(), &dst_file)?;
             }
         }
 
@@ -1661,11 +1679,11 @@ pub async fn promote_target_to_central(
             if let Ok(Some(mut record)) = store.get_skill_by_id(&skillId) {
                 record.content_hash = Some(new_hash);
                 record.updated_at = now_ms();
-                let _ = store.upsert_skill(&record);
+                store.upsert_skill(&record)?;
             }
         }
 
-        let _ = auto_reconcile_skill_targets(&store, Some(&skillId));
+        auto_reconcile_skill_targets_locked(&sync_guard, &store, Some(&skillId))?;
 
         // 设为母版成功后，若开启了自动备份，异步触发一次后台增量备份
         let app_clone = app.clone();
@@ -1846,6 +1864,7 @@ pub async fn promote_target_to_owner(
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = lock_central_mutation()?;
+        let sync_guard = crate::core::peer_sync::lock_peer_sync(&store)?;
         let skill = store
             .get_skill_by_id(&skillId)?
             .ok_or_else(|| anyhow::anyhow!("skill not found"))?;
@@ -1879,7 +1898,7 @@ pub async fn promote_target_to_owner(
             let real = crate::core::library_health::resolve_existing_path(&target_path)
                 .ok_or_else(|| anyhow::anyhow!("LINK_BROKEN|链接指向的目录不存在"))?;
             // 旧的链接本身进回收站；real 目录保持原样，不受影响
-            crate::core::sync_engine::sync_dir_copy_with_overwrite(&real, &target_path, true)?;
+            crate::core::sync_engine::sync_dir_copy_with_overwrite(&sync_guard, &real, &target_path, true)?;
         }
 
         let mut record = skill.clone();
@@ -1894,10 +1913,10 @@ pub async fn promote_target_to_owner(
         // 母库镜像跟上新原件
         let central = std::path::PathBuf::from(&record.central_path);
         if !crate::core::safe_fs::paths_have_same_identity(&target_path, &central)? {
-            crate::core::sync_engine::sync_dir_copy_with_overwrite(&target_path, &central, true)?;
+            crate::core::sync_engine::sync_dir_copy_with_overwrite(&sync_guard, &target_path, &central, true)?;
         }
 
-        let _ = auto_reconcile_skill_targets(&store, Some(&skillId));
+        auto_reconcile_skill_targets_locked(&sync_guard, &store, Some(&skillId))?;
 
         // auto_reconcile 会按工具的默认同步方式回写 mode，所以修正放在它之后：
         // 1) 新原件在磁盘上一定是实体，mode 不该再写 junction

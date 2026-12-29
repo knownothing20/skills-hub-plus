@@ -2,7 +2,9 @@
 
 use tauri::State;
 
-use crate::core::peer_sync::{reconcile_skill, PeerStanding, ReconcileOutcome};
+use crate::core::peer_sync::{
+    lock_peer_sync, reconcile_skill_locked, PeerStanding, ReconcileOutcome,
+};
 use crate::core::skill_store::SkillStore;
 use crate::live_sync::FullSyncReport;
 
@@ -32,10 +34,11 @@ pub async fn reconcile_skill_now(
 ) -> Result<ReconcileOutcome, String> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<_> {
+        let guard = lock_peer_sync(&store)?;
         let skill = store
             .get_skill_by_id(&skill_id)?
             .ok_or_else(|| anyhow::anyhow!("SKILL_NOT_FOUND|{skill_id}"))?;
-        reconcile_skill(&store, &skill, false)
+        reconcile_skill_locked(&guard, &store, &skill, false)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -88,6 +91,7 @@ pub async fn adopt_target_as_latest(
 ) -> Result<usize, String> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<usize> {
+        let guard = lock_peer_sync(&store)?;
         let skill = store
             .get_skill_by_id(&skill_id)?
             .ok_or_else(|| anyhow::anyhow!("SKILL_NOT_FOUND|{skill_id}"))?;
@@ -104,7 +108,8 @@ pub async fn adopt_target_as_latest(
                 }
             })
             .ok_or_else(|| anyhow::anyhow!("TARGET_NOT_FOUND|{tool}"))?;
-        crate::core::peer_sync::adopt_from(
+        crate::core::peer_sync::adopt_from_locked(
+            &guard,
             &store,
             &skill,
             std::path::Path::new(&target.target_path),
@@ -123,6 +128,7 @@ pub async fn refresh_skill_mirror(
 ) -> Result<(), String> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
+        let guard = lock_peer_sync(&store)?;
         let skill = store
             .get_skill_by_id(&skill_id)?
             .ok_or_else(|| anyhow::anyhow!("SKILL_NOT_FOUND|{skill_id}"))?;
@@ -152,7 +158,7 @@ pub async fn refresh_skill_mirror(
             anyhow::bail!("UNSAFE_TARGET|{}", mirror.display());
         }
 
-        crate::core::sync_engine::sync_dir_copy_with_overwrite(source, mirror, true)?;
+        crate::core::sync_engine::sync_dir_copy_with_overwrite(&guard, source, mirror, true)?;
 
         if let Ok(new_hash) = crate::core::content_hash::hash_dir(mirror) {
             let mut record = skill;

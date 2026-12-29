@@ -72,6 +72,7 @@ fn same_baseline(store: &SkillStore, id: &str, dir: &Path) -> Result<bool> {
 }
 
 fn install(
+    guard: &peer_sync::PeerSyncGuard,
     store: &SkillStore,
     bot: &Bot,
     skill: &SkillRecord,
@@ -89,9 +90,9 @@ fn install(
     ensure!(!safe_fs::path_entry_exists(path)?, "Local conflict");
     // Persist per-skill exclusions so CLI, GUI and every destination use
     // the same public file set, including when the Bot is the editor.
-    sync_engine::merge_ignore_rules(PRIVATE, src);
+    sync_engine::merge_ignore_rules(guard, PRIVATE, src)?;
     rules_ok(src)?;
-    peer_sync::push_ignore_rules_to_targets(store, skill);
+    peer_sync::push_ignore_rules_to_targets(guard, store, skill)?;
     let snap = peer_sync::checked_snapshot(src)?;
     ensure!(same_baseline(store, &skill.id, src)?, "Source changed");
     if !safe_fs::path_entry_exists(&bot.root)? {
@@ -102,7 +103,7 @@ fn install(
         .prefix(".skills-hub-bot-")
         .tempdir_in(&bot.root)?;
     sync_engine::copy_dir_recursive(src, stage.path())?;
-    sync_engine::carry_over_skillignore(src, stage.path());
+    sync_engine::carry_over_skillignore(guard, src, stage.path())?;
     rules_ok(stage.path())?;
     check_bot(bot)?;
     ensure!(
@@ -170,7 +171,13 @@ pub(crate) fn removable(
     Ok(snap)
 }
 
-fn withdraw(store: &SkillStore, bot: &Bot, skill: &SkillRecord, path: &Path) -> Result<()> {
+fn withdraw(
+    _guard: &peer_sync::PeerSyncGuard,
+    store: &SkillStore,
+    bot: &Bot,
+    skill: &SkillRecord,
+    path: &Path,
+) -> Result<()> {
     let trash = if safe_fs::path_entry_exists(path)? {
         let snap = removable(store, skill, path)?;
         check_bot(bot)?;
@@ -197,7 +204,7 @@ fn state(
     s: &Source,
     target: Option<&SkillTargetRecord>,
     want: bool,
-    apply: bool,
+    guard: Option<&peer_sync::PeerSyncGuard>,
 ) -> Result<&'static str> {
     check_bot(bot)?;
     ensure!(valid_name(&s.name), "Invalid name");
@@ -214,10 +221,10 @@ fn state(
         if target.is_none() {
             return Ok("off");
         }
-        if !apply {
+        let Some(guard) = guard else {
             return Ok("pending");
-        }
-        withdraw(store, bot, &skill, &path)?;
+        };
+        withdraw(guard, store, bot, &skill, &path)?;
         return Ok("off");
     }
     if safe_fs::path_entry_exists(&path)? {
@@ -243,10 +250,10 @@ fn state(
     if !s.folder_ready {
         return Ok("unavailable");
     }
-    if !apply {
+    let Some(guard) = guard else {
         return Ok("pending");
-    }
-    install(store, bot, &skill, &path, target)?;
+    };
+    install(guard, store, bot, &skill, &path, target)?;
     Ok("synced")
 }
 
@@ -256,7 +263,7 @@ pub(super) fn sync(
     skills: &[Source],
     policy: &Policy,
     targets: &[SkillTargetRecord],
-    apply: bool,
+    guard: Option<&peer_sync::PeerSyncGuard>,
 ) {
     for s in skills {
         let want = bot.rules.wants(&s.id, &policy.shared);
@@ -266,7 +273,7 @@ pub(super) fn sync(
         if !want && target.is_none() {
             continue;
         }
-        let status = state(store, bot, s, target, want, apply).unwrap_or_else(|e| {
+        let status = state(store, bot, s, target, want, guard).unwrap_or_else(|e| {
             log::warn!("[bots] {} {}: {e}", bot.folder, s.name);
             "conflict"
         });

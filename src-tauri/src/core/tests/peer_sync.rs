@@ -82,11 +82,13 @@ fn interrupted(root: &Path, id: &str) -> SkillRecord {
     reconcile_skill(&store, &skill, false).unwrap();
     let baseline = store.get_skill_baseline(id).unwrap();
     write_skill(&editor, "intermediate");
-    let result = super::reconcile_with_copy(&store, &skill, false, |frozen, path| {
+    let guard = super::lock_peer_sync(&store).unwrap();
+    let result = super::reconcile_with_copy(&guard, &store, &skill, false, |frozen, path| {
         anyhow::ensure!(path != locked, "locked target");
-        super::sync_dir_copy_with_overwrite(frozen, path, true)?;
+        super::sync_dir_copy_with_overwrite(&guard, frozen, path, true)?;
         Ok(())
     });
+    drop(guard);
     assert!(result.unwrap_err().to_string().contains("locked target"));
     assert_eq!(read_body(&central), "intermediate");
     assert_eq!(read_body(&locked), "base");
@@ -157,12 +159,14 @@ fn source_save_during_last_copy_keeps_a_frozen_revision_and_retries() {
     reconcile_skill(&store, &skill, false).unwrap();
     let baseline = store.get_skill_baseline(id).unwrap();
     write_skill(&a, "first");
-    let result = super::reconcile_with_copy(&store, &skill, false, |frozen, path| {
+    let guard = super::lock_peer_sync(&store).unwrap();
+    let result = super::reconcile_with_copy(&guard, &store, &skill, false, |frozen, path| {
         write_skill(&a, "next");
         assert!(!frozen.join("local").exists());
-        super::sync_dir_copy_with_overwrite(frozen, path, true)?;
+        super::sync_dir_copy_with_overwrite(&guard, frozen, path, true)?;
         Ok(())
     });
+    drop(guard);
     assert!(result
         .unwrap_err()
         .to_string()
@@ -192,10 +196,12 @@ fn failed_verification_is_not_a_receipt_for_an_independent_edit() {
     let skill = store.get_skill_by_id(id).unwrap().unwrap();
     reconcile_skill(&store, &skill, false).unwrap();
     write_skill(&a, "editor");
-    let result = super::reconcile_with_copy(&store, &skill, false, |_, path| {
+    let guard = super::lock_peer_sync(&store).unwrap();
+    let result = super::reconcile_with_copy(&guard, &store, &skill, false, |_, path| {
         write_skill(path, "concurrent");
         Ok(())
     });
+    drop(guard);
     assert!(result
         .unwrap_err()
         .to_string()
@@ -689,7 +695,8 @@ fn ignore_rules_flow_from_copies_back_into_central() {
     seed_target(&store, "demo", "tool_copy", &copy);
 
     let skill = store.get_skill_by_id("demo").unwrap().unwrap();
-    crate::core::peer_sync::push_ignore_rules_to_targets(&store, &skill);
+    super::push_ignore_rules_to_targets(&super::lock_peer_sync(&store).unwrap(), &store, &skill)
+        .unwrap();
 
     let central_rule = fs::read_to_string(central.join(".skillignore"))
         .expect("母库必须补上规则，否则副本的私有目录会漏进母库");
@@ -722,7 +729,8 @@ fn ignore_rules_merge_is_union_not_replacement() {
     seed_target(&store, "demo", "tool_b", &copy_b);
 
     let skill = store.get_skill_by_id("demo").unwrap().unwrap();
-    crate::core::peer_sync::push_ignore_rules_to_targets(&store, &skill);
+    super::push_ignore_rules_to_targets(&super::lock_peer_sync(&store).unwrap(), &store, &skill)
+        .unwrap();
 
     for (label, dir) in [("母库", &central), ("copy_a", &copy_a), ("copy_b", &copy_b)] {
         let rule = fs::read_to_string(dir.join(".skillignore")).unwrap();
@@ -819,4 +827,111 @@ fn peer_sync_lock_excludes_other_processes_until_released() {
     ));
     drop(guard);
     other.try_lock().unwrap();
+}
+
+fn locked_pair(
+    root: &Path,
+    id: &str,
+) -> (
+    SkillStore,
+    SkillRecord,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let store = make_store(root);
+    let central = root.join("central");
+    let copy = root.join("copy");
+    write_skill(&central, "same");
+    write_skill(&copy, "same");
+    fs::write(copy.join(".skillignore"), "local/\n").unwrap();
+    seed_skill(&store, id, &central);
+    seed_target(&store, id, "copy", &copy);
+    let skill = store.get_skill_by_id(id).unwrap().unwrap();
+    (store, skill, central, copy)
+}
+
+#[test]
+fn unavailable_lock_prevents_rule_writes_and_baseline_until_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (store, skill, central, copy) = locked_pair(tmp.path(), "lock-retry");
+    write_skill(&copy, "new");
+    let lock = tmp.path().join(super::PEER_SYNC_LOCK_FILE);
+    fs::create_dir(&lock).unwrap();
+    let err = reconcile_skill(&store, &skill, true).unwrap_err();
+    assert!(err.to_string().starts_with("SYNC_LOCK_UNAVAILABLE|"));
+    assert!(super::adopt_from(&store, &skill, &copy).is_err());
+    assert!(!central.join(".skillignore").exists());
+    assert_eq!(read_body(&central), "same");
+    assert!(store.get_skill_baseline(&skill.id).unwrap().is_empty());
+    fs::remove_dir(lock).unwrap();
+    let guard = super::lock_peer_sync(&store).unwrap();
+    assert_eq!(
+        super::adopt_from_locked(&guard, &store, &skill, &copy).unwrap(),
+        1
+    );
+    assert_eq!(read_body(&central), "new");
+    assert_eq!(
+        fs::read_to_string(central.join(".skillignore")).unwrap(),
+        "local\n"
+    );
+}
+
+#[test]
+fn busy_background_sync_never_writes_and_retries_after_release() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (store, skill, central, _) = locked_pair(tmp.path(), "busy-retry");
+    let guard = super::lock_peer_sync(&store).unwrap();
+    let busy = std::thread::scope(|scope| {
+        scope
+            .spawn(|| reconcile_skill(&store, &skill, true))
+            .join()
+            .unwrap()
+            .unwrap_err()
+    });
+    assert!(busy.to_string().starts_with("SYNC_BUSY|"));
+    assert!(!central.join(".skillignore").exists());
+    assert!(store.get_skill_baseline(&skill.id).unwrap().is_empty());
+    drop(guard);
+    reconcile_skill(&store, &skill, true).unwrap();
+    assert!(central.join(".skillignore").is_file());
+}
+
+#[test]
+fn push_preview_applies_virtual_rule_union_without_touching_any_peer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (store, skill, central, copy) = locked_pair(tmp.path(), "push-preview");
+    fs::write(central.join("local"), "private").unwrap();
+    assert!(super::push_central(None, &store, &skill)
+        .unwrap()
+        .is_empty());
+    write_skill(&central, "new");
+    assert_eq!(super::push_central(None, &store, &skill).unwrap().len(), 1);
+    assert!(!tmp.path().join(super::PEER_SYNC_LOCK_FILE).exists());
+    assert!(!central.join(".skillignore").exists());
+    assert_eq!(read_body(&copy), "same");
+    let guard = super::lock_peer_sync(&store).unwrap();
+    assert_eq!(
+        super::push_central(Some(&guard), &store, &skill)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(read_body(&copy), "new");
+    assert!(!copy.join("local").exists());
+    assert!(store.get_skill_baseline(&skill.id).unwrap().is_empty());
+}
+
+#[test]
+fn unreadable_rule_file_stops_explicit_and_background_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (store, skill, central, copy) = locked_pair(tmp.path(), "rule-error");
+    reconcile_skill(&store, &skill, false).unwrap();
+    let before = store.get_skill_baseline(&skill.id).unwrap();
+    write_skill(&central, "new");
+    fs::write(copy.join(".skillignore"), [0xff]).unwrap();
+    assert!(reconcile_skill(&store, &skill, false).is_err());
+    assert!(super::adopt_from(&store, &skill, &central).is_err());
+    assert_eq!(fs::read(copy.join(".skillignore")).unwrap(), [0xff]);
+    assert_eq!(read_body(&copy), "same");
+    assert_eq!(store.get_skill_baseline(&skill.id).unwrap(), before);
 }

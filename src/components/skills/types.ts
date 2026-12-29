@@ -142,6 +142,9 @@ export type FullSyncReportDto = {
   conflicts: number
   /** 读写出错；后台会重试 */
   failed: number
+  offlineBots: number
+  skippedBots: number
+  botCheckFailed: boolean
 }
 
 /** 从软件自己的配置里读出的账号身份；登出后多数字段会被清空 */

@@ -17,6 +17,7 @@ use super::github_download::{
     download_github_directory, parse_github_api_params, GithubDownloadOptions,
 };
 use super::network_proxy::get_github_proxy_url;
+use super::peer_sync::{lock_peer_sync, PeerSyncGuard};
 use super::safe_fs::{
     direct_skill_child, ensure_distinct_roots, lock_central_mutation, move_internal_to_trash,
     move_skill_to_trash, path_entry_exists, paths_have_same_identity,
@@ -284,6 +285,7 @@ pub fn adopt_existing_central_skills<R: tauri::Runtime>(
     store: &SkillStore,
 ) -> Result<AdoptExistingResult> {
     let _mutation_guard = lock_central_mutation()?;
+    let _sync = lock_peer_sync(store)?;
     let central = resolve_central_repo_path(app, store)?;
     ensure_central_repo(&central)?;
     let (pending, mut result) = discover_central(store, &central)?;
@@ -406,7 +408,32 @@ pub fn register_central(
     name: &str,
     dry_run: bool,
 ) -> Result<&'static str> {
+    register_with_lock(store, central, name, dry_run, lock_peer_sync)
+}
+
+pub(crate) fn register_if_idle(
+    store: &SkillStore,
+    central: &Path,
+    name: &str,
+) -> Result<&'static str> {
+    register_with_lock(
+        store,
+        central,
+        name,
+        false,
+        super::peer_sync::try_lock_peer_sync,
+    )
+}
+
+fn register_with_lock(
+    store: &SkillStore,
+    central: &Path,
+    name: &str,
+    dry_run: bool,
+    lock: fn(&SkillStore) -> Result<PeerSyncGuard>,
+) -> Result<&'static str> {
     let _guard = lock_central_mutation()?;
+    let _sync = (!dry_run).then(|| lock(store)).transpose()?;
     check_central(central)?;
     let path = direct_skill_child(central, name)?;
     validate_real_skill_tree(&path)?;
@@ -480,6 +507,7 @@ fn install_local_skill_with_existing_policy<R: tauri::Runtime>(
     reuse_identical_existing: bool,
 ) -> Result<InstallResult> {
     let _mutation_guard = lock_central_mutation()?;
+    let _sync = lock_peer_sync(store)?;
     validate_real_skill_tree(source_path)?;
 
     let name = name.unwrap_or_else(|| {
@@ -772,6 +800,10 @@ pub fn install_git_skill<R: tauri::Runtime>(
         name = md_name;
         central_path = direct_skill_child(&central_dir, &name)?;
     }
+    let _sync = match lock_peer_sync(store) {
+        Ok(guard) => guard,
+        Err(e) => return fail_hidden_staging(&central_dir, &staging_path, e),
+    };
     publish_new_staged_skill(&central_dir, &staging_path, &central_path)?;
 
     let now = now_ms();
@@ -1223,6 +1255,7 @@ fn resolve_update_target_root(
 }
 
 fn refresh_copy_targets_after_update(
+    guard: &PeerSyncGuard,
     store: &SkillStore,
     skill: &SkillRecord,
     central_root: &Path,
@@ -1270,7 +1303,7 @@ fn refresh_copy_targets_after_update(
     let mut updated_targets = Vec::new();
     let mut errors = Vec::new();
     for (mut target, target_path) in validated {
-        match sync_dir_copy_with_overwrite(central_path, &target_path, true) {
+        match sync_dir_copy_with_overwrite(guard, central_path, &target_path, true) {
             Ok(result) => {
                 target.target_path = result.target_path.to_string_lossy().to_string();
                 target.mode = "copy".to_string();
@@ -1302,11 +1335,10 @@ pub fn update_managed_skill_from_source<R: tauri::Runtime>(
     let _mutation_guard = lock_central_mutation()?;
     let mut source_updated = false;
     let result = update_managed_skill_from_source_inner(app, store, skill_id, &mut source_updated);
-    let is_non_error_policy_stop = result
-        .as_ref()
-        .err()
-        .map(|err| err.to_string().starts_with("NO_EXTERNAL_SOURCE|"))
-        .unwrap_or(false);
+    let is_non_error_policy_stop = result.as_ref().is_err_and(|err| {
+        let message = err.to_string();
+        message.starts_with("NO_EXTERNAL_SOURCE|") || message.starts_with("SYNC_")
+    });
     if result.is_err() && !source_updated && !is_non_error_policy_stop {
         if let Ok(Some(mut skill)) = store.get_skill_by_id(skill_id) {
             skill.status = "error".to_string();
@@ -1346,6 +1378,10 @@ fn update_managed_skill_from_source_inner<R: tauri::Runtime>(
     // Build new content in a sibling temp dir for safe swap.
     let staging_dir = central_parent.join(format!(".skills-hub-update-{}", Uuid::new_v4()));
 
+    // A network fetch may take minutes. Keep the writer lock out of the
+    // download and reject a changed source when the staged tree is ready.
+    let before = hash_dir(&central_path)?;
+    let mut source_subpath = record.source_subpath.clone();
     let mut new_revision: Option<String> = None;
     let staged_description = if record.source_type == "git" {
         let repo_url = record
@@ -1424,9 +1460,7 @@ fn update_managed_skill_from_source_inner<R: tauri::Runtime>(
             }) {
                 resolved_subpath = Some(matched.1.clone());
                 // Backfill source_subpath for future updates
-                let mut patched = record.clone();
-                patched.source_subpath = Some(matched.1.clone());
-                let _ = store.upsert_skill(&patched);
+                source_subpath = resolved_subpath.clone();
             }
         }
         let copy_src = if let Some(subpath) = &resolved_subpath {
@@ -1465,6 +1499,24 @@ fn update_managed_skill_from_source_inner<R: tauri::Runtime>(
         anyhow::bail!("unsupported source_type for update: {}", record.source_type);
     };
 
+    let guard = match lock_peer_sync(store).and_then(|guard| {
+        let current = store
+            .get_skill_by_id(skill_id)?
+            .context("Skill removed during update")?;
+        anyhow::ensure!(
+            current.central_path == record.central_path
+                && current.updated_at == record.updated_at
+                && current.source_revision == record.source_revision
+                && current.enabled == record.enabled
+                && hash_dir(&central_path)? == before,
+            "SYNC_CHANGED|Skill changed while preparing the update"
+        );
+        Ok(guard)
+    }) {
+        Ok(guard) => guard,
+        Err(err) => return fail_hidden_staging(&central_parent, &staging_dir, err),
+    };
+
     // The old version is first renamed to a sibling backup. The staged version
     // then takes its place atomically; any failure restores the original. Only
     // after a successful swap is the backup moved to the macOS Trash.
@@ -1480,7 +1532,7 @@ fn update_managed_skill_from_source_inner<R: tauri::Runtime>(
         description,
         source_type: record.source_type.clone(),
         source_ref: record.source_ref.clone(),
-        source_subpath: record.source_subpath.clone(),
+        source_subpath,
         source_revision: new_revision.clone().or(record.source_revision.clone()),
         central_path: record.central_path.clone(),
         content_hash: content_hash.clone(),
@@ -1506,8 +1558,14 @@ fn update_managed_skill_from_source_inner<R: tauri::Runtime>(
     // 2.0.1 起所有 target 都是实体副本，更新后都要真正重刷。Every copy target
     // is re-derived from the enabled tool configuration and validated as one
     // direct Skill child before mutation.
-    let updated_targets =
-        refresh_copy_targets_after_update(store, &updated, &central_parent, &central_path, now)?;
+    let updated_targets = refresh_copy_targets_after_update(
+        &guard,
+        store,
+        &updated,
+        &central_parent,
+        &central_path,
+        now,
+    )?;
 
     Ok(UpdateResult {
         skill_id: record.id,
@@ -1897,6 +1955,10 @@ pub fn install_git_skill_from_selection<R: tauri::Runtime>(
         display_name = md_name;
         central_path = direct_skill_child(&central_dir, &display_name)?;
     }
+    let _sync = match lock_peer_sync(store) {
+        Ok(guard) => guard,
+        Err(e) => return fail_hidden_staging(&central_dir, &staging_path, e),
+    };
     publish_new_staged_skill(&central_dir, &staging_path, &central_path)?;
 
     let now = now_ms();

@@ -102,6 +102,7 @@ CREATE TABLE IF NOT EXISTS skill_tag_links (
 #[derive(Clone, Debug)]
 pub struct SkillStore {
     db_path: PathBuf,
+    read_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -155,7 +156,18 @@ pub struct TagWithCountRecord {
 
 impl SkillStore {
     pub fn new(db_path: PathBuf) -> Self {
-        Self { db_path }
+        Self {
+            db_path,
+            read_only: false,
+        }
+    }
+
+    /// Preview commands must never create or migrate a database, even on a typo.
+    pub fn read_only(db_path: PathBuf) -> Self {
+        Self {
+            db_path,
+            read_only: true,
+        }
     }
 
     #[allow(dead_code)]
@@ -1140,8 +1152,12 @@ impl SkillStore {
     }
 
     fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let conn = Connection::open(&self.db_path)
-            .with_context(|| format!("failed to open db at {:?}", self.db_path))?;
+        let conn = if self.read_only {
+            Connection::open_with_flags(&self.db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        } else {
+            Connection::open(&self.db_path)
+        }
+        .with_context(|| format!("failed to open db at {:?}", self.db_path))?;
         // Enforce foreign key constraints on every connection (rusqlite PRAGMA is per-connection).
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         f(&conn)
@@ -1394,3 +1410,25 @@ fn db_has_any_skills(db_path: &Path) -> Result<bool> {
 #[cfg(test)]
 #[path = "tests/skill_store.rs"]
 mod tests;
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn read_only_store_neither_creates_nor_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preview.db");
+        let preview = SkillStore::read_only(path.clone());
+        assert!(preview.list_skills().is_err());
+        assert!(!path.exists());
+        let store = SkillStore::new(path);
+        store.ensure_schema().unwrap();
+        store.set_setting("preview", "original").unwrap();
+        assert!(preview.set_setting("preview", "modified").is_err());
+        assert_eq!(
+            preview.get_setting("preview").unwrap().as_deref(),
+            Some("original")
+        );
+    }
+}

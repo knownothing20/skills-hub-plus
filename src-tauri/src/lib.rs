@@ -55,7 +55,7 @@ fn notify_sync_conflict<R: tauri::Runtime>(app: &tauri::AppHandle<R>, conflicts:
         .builder()
         .title("Skills Hub")
         .body(format!(
-            "{conflicts} 个技能的多份副本内容不同，需要你选一个版本"
+            "{conflicts} 个技能同步时遇到问题，请打开 Skills Hub 查看"
         ))
         .show();
 }
@@ -438,6 +438,8 @@ pub fn run() {
                                         log::warn!("manual full sync: {err:#}");
                                         if err.to_string().starts_with("SYNC_TIMEOUT") {
                                             "同步仍在后台进行，完成后会自动刷新".to_string()
+                                        } else if err.to_string().starts_with("SYNC_BUSY") {
+                                            "同步正忙，本次请求未排队，请稍后再试".to_string()
                                         } else {
                                             format!("同步未完成：{err:#}")
                                         }
@@ -531,6 +533,7 @@ pub fn run() {
             commands::get_peer_version_map,
             commands::reconcile_skill_now,
             commands::reconcile_all_now,
+            live_sync::get_deferred_skill_ids,
             commands::set_account_skill,
             commands::register_managed_folder,
             commands::unregister_managed_folder,

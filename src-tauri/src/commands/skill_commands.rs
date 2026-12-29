@@ -14,8 +14,8 @@ use crate::core::skill_store::{SkillRecord, SkillStore};
 
 use super::common::{format_anyhow_error, now_ms, MAX_MANAGED_ICON_DATA_URL_BYTES};
 use super::sync_commands::{
-    auto_reconcile_skill_targets, move_managed_targets_to_trash, rollback_trashed_managed_paths,
-    validated_managed_target,
+    auto_reconcile_skill_targets_locked, move_managed_targets_to_trash,
+    rollback_trashed_managed_paths, validated_managed_target,
 };
 
 #[derive(Debug, Serialize)]
@@ -396,6 +396,7 @@ pub async fn set_skill_enabled(
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _mutation_guard = lock_central_mutation()?;
+        let _sync_guard = crate::core::peer_sync::lock_peer_sync(&store)?;
         if !enabled {
             let skill = store
                 .get_skill_by_id(&skillId)?
@@ -492,6 +493,7 @@ pub async fn delete_managed_skill(
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _mutation_guard = lock_central_mutation()?;
+        let _sync_guard = crate::core::peer_sync::lock_peer_sync(&store)?;
         // 便于排查“按钮点了没反应”：确认前端确实触发了命令
         println!("[delete_managed_skill] skillId={}", skillId);
 
@@ -565,6 +567,7 @@ pub async fn ignore_managed_skill(
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _mutation_guard = lock_central_mutation()?;
+        let _sync_guard = crate::core::peer_sync::lock_peer_sync(&store)?;
         println!("[ignore_managed_skill] skillId={}", skillId);
 
         let skill = store
@@ -839,6 +842,8 @@ pub async fn save_skill_ignore_config(
 ) -> Result<(), String> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _mutation_guard = lock_central_mutation()?;
+        let guard = crate::core::peer_sync::lock_peer_sync(&store)?;
         let root = if let Some(ref cp) = centralPath {
             let p = std::path::PathBuf::from(cp);
             if p.is_dir() {
@@ -852,8 +857,6 @@ pub async fn save_skill_ignore_config(
             validated_skill_content_root(&app, &store, sid)?
         };
 
-        let skillignore_path = root.join(".skillignore");
-
         let mut text = String::from("# Managed by Skills Hub\n");
         for rule in &rules {
             let trimmed = rule.trim();
@@ -862,8 +865,7 @@ pub async fn save_skill_ignore_config(
                 text.push('\n');
             }
         }
-        std::fs::write(&skillignore_path, text)
-            .with_context(|| format!("write .skillignore to {:?}", skillignore_path))?;
+        crate::core::sync_engine::write_ignore_rules(&guard, &root, &text)?;
 
         // 重新计算哈希并更新 SQLite 记录
         if let Ok(new_hash) = crate::core::content_hash::hash_dir(&root) {
@@ -873,7 +875,7 @@ pub async fn save_skill_ignore_config(
                 record.updated_at = now_ms();
                 let _ = store.upsert_skill(&record);
             }
-            let _ = auto_reconcile_skill_targets(&store, Some(sid));
+            auto_reconcile_skill_targets_locked(&guard, &store, Some(sid))?;
         }
 
         Ok::<_, anyhow::Error>(())

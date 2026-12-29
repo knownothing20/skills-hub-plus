@@ -8,18 +8,31 @@
 import type { TFunction } from 'i18next'
 import type { FullSyncReportDto } from './types'
 
-export function describeSyncAll(report: FullSyncReportDto, t: TFunction): string {
-  const { adopted, unchanged, pending, conflicts, failed } = report
-  if (adopted === 0 && pending === 0 && conflicts === 0 && failed === 0) {
-    return t('status.syncAllNothing', { count: unchanged })
+export function syncAllSeverity(report: FullSyncReportDto): 'success' | 'warning' | 'error' {
+  if (report.failed > 0 || report.botCheckFailed) return 'error'
+  if (report.pending > 0 || report.conflicts > 0 || report.offlineBots > 0 || report.skippedBots > 0) {
+    return 'warning'
   }
-  const parts = [
-    conflicts > 0
-      ? t('status.syncAllWithConflicts', { adopted, conflicts, unchanged })
-      : t('status.syncAllDone', { adopted, unchanged }),
-  ]
+  return 'success'
+}
+
+export function describeSyncAll(report: FullSyncReportDto, t: TFunction): string {
+  const { adopted, unchanged, pending, conflicts, failed, offlineBots, skippedBots, botCheckFailed } = report
+  if (syncAllSeverity(report) === 'success' && adopted === 0) {
+    return unchanged > 0 ? t('status.syncAllNothing', { count: unchanged }) : t('status.syncAllEmpty')
+  }
+  const parts: string[] = []
+  if (adopted > 0 || unchanged > 0) {
+    parts.push(adopted > 0
+      ? t('status.syncAllDone', { adopted, unchanged })
+      : t('status.syncAllUnchanged', { count: unchanged }))
+  }
+  if (conflicts > 0) parts.push(t('status.syncAllConflicts', { count: conflicts }))
   if (pending > 0) parts.push(t('status.syncAllPending', { count: pending }))
   if (failed > 0) parts.push(t('status.syncAllFailed', { count: failed }))
+  if (offlineBots > 0) parts.push(t('status.syncAllOfflineBots', { count: offlineBots }))
+  if (skippedBots > 0) parts.push(t('status.syncAllSkippedBots', { count: skippedBots }))
+  if (botCheckFailed) parts.push(t('status.syncAllBotCheckFailed'))
   return parts.join(' ')
 }
 

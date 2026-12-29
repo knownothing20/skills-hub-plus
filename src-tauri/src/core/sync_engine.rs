@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use super::peer_sync::PeerSyncGuard;
 use super::safe_fs::{
     move_skill_to_trash, path_entry_exists, restore_skill_from_trash, TrashReceipt,
 };
@@ -23,10 +24,13 @@ pub struct SyncOutcome {
 }
 
 pub fn sync_dir_copy_with_overwrite(
+    guard: &PeerSyncGuard,
     source: &Path,
     target: &Path,
     overwrite: bool,
 ) -> Result<SyncOutcome> {
+    // Never treat unreadable exclusions as an empty list before replacing a copy.
+    read_ignore_rules(source)?;
     let mut trashed_previous = None;
     // 目标侧的忽略清单：命中的条目属于「本地私有内容」（local/、node_modules、
     // .skillignore 声明的路径…）。它们不参与同步，因此整目录替换前必须先挪出来，
@@ -36,6 +40,7 @@ pub fn sync_dir_copy_with_overwrite(
 
     if path_entry_exists(target)? {
         if overwrite {
+            read_ignore_rules(target)?;
             let rules = super::content_hash::load_ignore_patterns(target);
             let (staged_dir, moved) = preserve_private_entries(target, &rules)?;
             staging = staged_dir;
@@ -58,26 +63,35 @@ pub fn sync_dir_copy_with_overwrite(
         }
     }
 
-    ensure_parent_dir(target)?;
-    let copied =
-        copy_dir_recursive(source, target).and_then(|()| restore_private_entries(&preserved));
+    let copied = ensure_parent_dir(target)
+        .and_then(|()| copy_dir_recursive(source, target))
+        .and_then(|()| restore_private_entries(&preserved))
+        .and_then(|()| carry_over_skillignore(guard, source, target));
     if let Err(err) = copied {
-        // 半成品不能留：清掉它，再从回收站把旧目录恢复回来，最后把私有内容放回原位。
-        let _ = std::fs::remove_dir_all(target);
-        if let Err(restore_err) = restore_private_entries(&preserved) {
-            log::error!("[sync] could not restore private entries after failure: {restore_err:#}");
+        // A partial restore may already have moved secrets into the new tree.
+        // Recover them into staging before displacing that tree, then put them
+        // back only AFTER the old directory has returned from Trash.
+        for (original, staged) in &preserved {
+            if !path_entry_exists(staged)? {
+                super::safe_fs::rename_no_replace(original, staged).with_context(|| {
+                    format!("sync failed ({err:#}), could not re-stage {original:?} at {staged:?}")
+                })?;
+            }
         }
-        return rollback_sync_failure(target, trashed_previous.as_ref(), err);
+        if let Some(backup) = &trashed_previous {
+            let root = target.parent().context("Missing sync parent")?;
+            restore_skill_from_trash(root, target, backup).with_context(|| {
+                format!("sync failed ({err:#}), previous target could not be restored, private staging: {staging:?}")
+            })?;
+        } else if path_entry_exists(target)? {
+            move_sync_target_to_trash(target)?;
+        }
+        undo_preservation(&preserved, staging.as_deref())
+            .with_context(|| format!("restoring private entries after {err:#}"))?;
+        return Err(err);
     }
-    // 私有内容已经搬回原位，暂存目录只剩空壳。
     if let Some(dir) = &staging {
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    // 规则文件本身不参与复制（在 DEFAULT_IGNORES 里），补发一份到目标侧。
-    // 失败不算同步失败：内容已经过去了，缺规则只影响下次替换时的私有内容判定。
-    if !carry_over_skillignore(source, target) {
-        log::debug!("[sync] no .skillignore merged into {:?}", target);
+        let _ = std::fs::remove_dir(dir);
     }
 
     Ok(SyncOutcome {
@@ -94,16 +108,25 @@ pub fn sync_dir_copy_with_overwrite(
 /// 就会把 `local/` 这类东西当旧目录内容一起送进回收站。
 ///
 /// 目标侧已有规则时求并集，不覆盖：副本可能自己加过条目。
-pub fn carry_over_skillignore(source: &Path, target: &Path) -> bool {
-    let Ok(rules) = std::fs::read_to_string(source.join(".skillignore")) else {
-        return false;
-    };
-    merge_ignore_rules(&rules, target)
+pub fn carry_over_skillignore(guard: &PeerSyncGuard, source: &Path, target: &Path) -> Result<bool> {
+    merge_ignore_rules(guard, &read_ignore_rules(source)?, target)
 }
 
-pub(crate) fn merge_ignore_rules(rules: &str, target: &Path) -> bool {
-    let target_path = target.join(".skillignore");
+pub(crate) fn read_ignore_rules(dir: &Path) -> Result<String> {
+    let path = dir.join(".skillignore");
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(e).with_context(|| format!("inspect {}", path.display())),
+        Ok(meta) => anyhow::ensure!(meta.is_file(), "Invalid .skillignore: {}", path.display()),
+    }
+    std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))
+}
 
+pub(crate) fn merge_ignore_rules(
+    guard: &PeerSyncGuard,
+    rules: &str,
+    target: &Path,
+) -> Result<bool> {
     let mut wanted: Vec<String> = Vec::new();
     for line in rules.lines() {
         let trimmed = line.trim().trim_start_matches('\u{feff}').trim();
@@ -116,14 +139,10 @@ pub(crate) fn merge_ignore_rules(rules: &str, target: &Path) -> bool {
         }
     }
     if wanted.is_empty() {
-        return false;
+        return Ok(false);
     }
 
-    let Ok(existing) = std::fs::read_to_string(&target_path) else {
-        let body = wanted.join("\n");
-        return std::fs::write(&target_path, format!("{body}\n")).is_ok();
-    };
-
+    let existing = read_ignore_rules(target)?;
     let have: Vec<String> = existing
         .lines()
         .map(|line| line.trim().trim_start_matches('\u{feff}').trim())
@@ -135,27 +154,41 @@ pub(crate) fn merge_ignore_rules(rules: &str, target: &Path) -> bool {
         .filter(|rule| !have.iter().any(|h| h == *rule))
         .collect();
     if missing.is_empty() {
-        return false;
+        return Ok(false);
     }
 
-    let mut body = existing.clone();
-    if !body.ends_with('\n') {
+    let mut body = existing;
+    if !body.is_empty() && !body.ends_with('\n') {
         body.push('\n');
     }
     for rule in missing {
         body.push_str(rule);
         body.push('\n');
     }
-    std::fs::write(&target_path, body).is_ok()
+    write_ignore_rules(guard, target, &body)?;
+    Ok(true)
+}
+
+/// Never truncate the only copy of existing private rules on a failed write.
+pub(crate) fn write_ignore_rules(_guard: &PeerSyncGuard, target: &Path, body: &str) -> Result<()> {
+    use std::io::Write;
+    let target_path = target.join(".skillignore");
+    let mut pending = tempfile::NamedTempFile::new_in(target)?;
+    pending.write_all(body.as_bytes())?;
+    pending
+        .persist(&target_path)
+        .with_context(|| format!("write {}", target_path.display()))?;
+    Ok(())
 }
 
 pub fn sync_dir_with_mode_with_overwrite(
+    guard: &PeerSyncGuard,
     _mode: SyncMode,
     source: &Path,
     target: &Path,
     overwrite: bool,
 ) -> Result<SyncOutcome> {
-    sync_dir_copy_with_overwrite(source, target, overwrite)
+    sync_dir_copy_with_overwrite(guard, source, target, overwrite)
 }
 
 fn ensure_parent_dir(path: &Path) -> Result<()> {
@@ -170,22 +203,6 @@ fn move_sync_target_to_trash(path: &Path) -> Result<Option<TrashReceipt>> {
         .parent()
         .ok_or_else(|| anyhow::anyhow!("UNSAFE_PATH|Sync target has no parent"))?;
     move_skill_to_trash(root, path)
-}
-
-fn rollback_sync_failure<T>(
-    target: &Path,
-    trashed_previous: Option<&TrashReceipt>,
-    original: anyhow::Error,
-) -> Result<T> {
-    if let Some(backup) = trashed_previous {
-        let root = target
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("UNSAFE_PATH|Sync target has no parent"))?;
-        restore_skill_from_trash(root, target, backup).with_context(|| {
-            format!("sync failed ({original:#}) and the previous target could not be restored")
-        })?;
-    }
-    Err(original)
 }
 
 /// 暂存目录（可能为空）与 (原位路径, 暂存路径) 列表。
@@ -270,10 +287,7 @@ fn preserve_private_entries(target: &Path, rules: &[String]) -> Result<Preserved
 /// 把暂存的私有内容搬回原位。原位置若已被同步内容占用，以私有内容为准。
 fn restore_private_entries(moved: &[(PathBuf, PathBuf)]) -> Result<()> {
     for (original, staged) in moved {
-        if !staged.exists() {
-            continue;
-        }
-        if original.exists() {
+        if path_entry_exists(original)? {
             if original.is_dir() {
                 std::fs::remove_dir_all(original)?;
             } else {

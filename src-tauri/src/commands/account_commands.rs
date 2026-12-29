@@ -9,7 +9,7 @@ use crate::core::{
     central_repo::resolve_central_repo_path,
     managed_folders,
     onboarding::{is_skill_whitelisted, is_tool_ignored},
-    peer_sync::{checked_snapshot, lock_peer_sync},
+    peer_sync::{checked_snapshot, lock_peer_sync, PeerSyncGuard},
     safe_fs::{
         direct_skill_child, ensure_distinct_roots, lexical_paths_agree, lock_central_mutation,
         move_skill_to_trash, path_entry_exists, paths_have_same_identity,
@@ -142,7 +142,7 @@ pub async fn set_account_skill(
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _mutation = lock_central_mutation()?;
-        let _sync = lock_peer_sync(&store)?;
+        let sync = lock_peer_sync(&store)?;
         let row = resolve_account(&store, &change.tool, &change.label, &change.user_id)?;
         let skill = store
             .get_skill_by_id(&change.skill_id)?
@@ -160,6 +160,7 @@ pub async fn set_account_skill(
             );
         }
         apply(
+            &sync,
             &store,
             &resolve_central_repo_path(&app, &store)?,
             &skill,
@@ -173,6 +174,7 @@ pub async fn set_account_skill(
 }
 
 fn apply(
+    guard: &PeerSyncGuard,
     store: &SkillStore,
     central: &Path,
     skill: &SkillRecord,
@@ -231,7 +233,7 @@ fn apply(
     );
     if change.assign {
         ensure!(!present, "ACCOUNT_CONFLICT");
-        publish_copy(&source, root, &path, &content, || {
+        publish_copy(guard, &source, root, &path, &content, || {
             let record = SkillTargetRecord {
                 id: existing
                     .map(|r| r.id)
@@ -281,6 +283,7 @@ fn apply(
 /// Publish without replacement, then commit the binding. On failure only
 /// the directory whose identity was captured by the staging code may roll back.
 fn publish_copy(
+    guard: &PeerSyncGuard,
     source: &Path,
     root: &Path,
     path: &Path,
@@ -289,7 +292,7 @@ fn publish_copy(
 ) -> Result<()> {
     let mut staged = stage_enable_copy(source, root)?;
     let publish = || -> Result<()> {
-        carry_over_skillignore(source, &staged.path);
+        carry_over_skillignore(guard, source, &staged.path)?;
         ensure!(
             checked_snapshot(&staged.path)? == *content && checked_snapshot(source)? == *content,
             "ACCOUNT_CONFLICT"
@@ -376,22 +379,32 @@ mod tests {
             assign,
             expected_target: !assign,
         };
-        apply(&store, &central, &skill, &a, &change(&a, true))?;
+        let apply_change = |skill: &SkillRecord, row: &SkillRootInstance, assign| {
+            apply(
+                &lock_peer_sync(&store)?,
+                &store,
+                &central,
+                skill,
+                row,
+                &change(row, assign),
+            )
+        };
+        apply_change(&skill, &a, true)?;
         assert!(!file_b.exists());
-        assert!(apply(&store, &central, &skill, &a, &change(&a, true)).is_err());
-        apply(&store, &central, &skill, &b, &change(&b, true))?;
+        assert!(apply_change(&skill, &a, true).is_err());
+        apply_change(&skill, &b, true)?;
         reconcile_skill(&store, &skill, false)?;
         fs::write(source.join("SKILL.md"), "v2")?;
         reconcile_skill(&store, &skill, false)?;
         assert_eq!(fs::read_to_string(&file_b)?, "v2");
         skill.source_ref = Some(root.join("Profile 4/sample").to_string_lossy().into_owned());
-        assert!(apply(&store, &central, &skill, &b, &change(&b, false)).is_err());
+        assert!(apply_change(&skill, &b, false).is_err());
         skill.source_ref = None;
         fs::write(&file_b, "edited")?;
-        assert!(apply(&store, &central, &skill, &b, &change(&b, false)).is_err());
+        assert!(apply_change(&skill, &b, false).is_err());
         assert_eq!(fs::read_to_string(&file_b)?, "edited");
         fs::write(&file_b, "v2")?;
-        apply(&store, &central, &skill, &b, &change(&b, false))?;
+        apply_change(&skill, &b, false)?;
         fs::write(source.join("SKILL.md"), "v3")?;
         reconcile_skill(&store, &skill, false)?;
         assert_eq!(fs::read_to_string(&file_a)?, "v3");
@@ -415,12 +428,12 @@ mod tests {
         let manual = resolve_account(&store, &registration.key, "Another App", &registration.key)?;
         assert!(manual.manual);
         assert!(resolve_account(&store, &registration.key, "Another App", "wrong").is_err());
-        apply(&store, &central, &skill, &manual, &change(&manual, true))?;
+        apply_change(&skill, &manual, true)?;
         assert!(managed_folders::unregister(&store, &registration.key).is_err());
         fs::write(source.join("SKILL.md"), "v3.1")?;
         reconcile_skill(&store, &skill, false)?;
         assert_eq!(fs::read_to_string(other.join("sample/SKILL.md"))?, "v3.1");
-        apply(&store, &central, &skill, &manual, &change(&manual, false))?;
+        apply_change(&skill, &manual, false)?;
         managed_folders::unregister(&store, &registration.key)?;
         assert!(other.is_dir());
         assert_eq!(fs::read_to_string(&file_a)?, "v3.1");
@@ -428,7 +441,7 @@ mod tests {
         // An unavailable bound profile cannot freeze the other accounts.
         let mut offline = row(root, "Profile 9000000");
         offline.tool = "doubao_work".into();
-        apply(&store, &central, &skill, &offline, &change(&offline, true))?;
+        apply_change(&skill, &offline, true)?;
         let offline_file = root.join("Profile 9000000/sample/SKILL.md");
         fs::write(source.join("SKILL.md"), "v4")?;
         reconcile_skill(&store, &skill, false)?;

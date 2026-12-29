@@ -103,11 +103,16 @@ fn snapshot(root: &Path) -> Snapshot {
 }
 
 pub(crate) fn checked_snapshot(root: &Path) -> Result<Snapshot> {
+    checked_snapshot_with_rules(root, &[])
+}
+
+fn checked_snapshot_with_rules(root: &Path, extra: &[String]) -> Result<Snapshot> {
     let mut out = Snapshot::new();
     if !root.is_dir() {
         return Ok(out);
     }
-    let ignore_rules = crate::core::content_hash::load_ignore_patterns(root);
+    let mut ignore_rules = crate::core::content_hash::load_ignore_patterns(root);
+    ignore_rules.extend_from_slice(extra);
     for entry in walkdir::WalkDir::new(root)
         .into_iter()
         .filter_entry(|e| !crate::core::content_hash::is_entry_ignored(root, e, &ignore_rules))
@@ -304,83 +309,73 @@ pub fn reconcile_skill(
     skill: &SkillRecord,
     require_stable: bool,
 ) -> Result<ReconcileOutcome> {
-    reconcile_with_copy(store, skill, require_stable, |source, target| {
-        sync_dir_copy_with_overwrite(source, target, true).map(|_| ())
+    let guard = if require_stable {
+        try_lock_peer_sync(store)?
+    } else {
+        lock_peer_sync(store)?
+    };
+    reconcile_skill_locked(&guard, store, skill, require_stable)
+}
+
+pub fn reconcile_skill_locked(
+    guard: &PeerSyncGuard,
+    store: &SkillStore,
+    skill: &SkillRecord,
+    require_stable: bool,
+) -> Result<ReconcileOutcome> {
+    reconcile_with_copy(guard, store, skill, require_stable, |source, target| {
+        sync_dir_copy_with_overwrite(guard, source, target, true).map(|_| ())
     })
 }
 
-/// 跨进程同步锁文件，和数据库放在同一目录。GUI、`skills-hub-cli` 与
-/// `tools/skill-hub-sync/sync.py` 读的是同一张库，所以三者都认这一个文件。
+/// GUI、CLI、Python 共用数据库旁的锁文件。每次独立打开文件，不克隆已有句柄。
 pub(crate) const PEER_SYNC_LOCK_FILE: &str = "peer-sync.lock";
-/// 另一个进程持锁超过这个时间就放弃本轮，交给调用方的重试或下一轮巡检。
 const PEER_SYNC_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// 持有期间，本进程其它线程和其它 Skills Hub 进程都不会改写技能副本。
-/// 字段按声明顺序释放：先解文件锁，再放进程内互斥。
-pub(crate) struct PeerSyncGuard {
-    _file: Option<std::fs::File>,
-    _local: std::sync::MutexGuard<'static, ()>,
+/// The file must stay open until the last protected write completes. Independent
+/// handles contend both across processes and within one process (flock/LockFileEx).
+#[must_use]
+pub struct PeerSyncGuard {
+    _file: std::fs::File,
 }
 
-/// 进程内互斥 + 跨进程文件锁。
-///
-/// 进程内互斥必须先拿：同一进程对同一文件的第二个句柄再加锁会和自己冲突。
-/// 锁文件打不开或文件系统不支持加锁时只记日志并继续，保持旧行为，
-/// 不能因为辅助保护失效而让同步整体停摆。
-pub(crate) fn lock_peer_sync(store: &SkillStore) -> Result<PeerSyncGuard> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let local = LOCK
-        .lock()
-        .map_err(|_| anyhow::anyhow!("sync lock poisoned"))?;
+pub fn lock_peer_sync(store: &SkillStore) -> Result<PeerSyncGuard> {
+    acquire_peer_sync(store, PEER_SYNC_LOCK_WAIT)
+}
+
+/// The background worker already retries failures. Do not wait once per skill.
+pub(crate) fn try_lock_peer_sync(store: &SkillStore) -> Result<PeerSyncGuard> {
+    acquire_peer_sync(store, std::time::Duration::ZERO)
+}
+
+fn acquire_peer_sync(store: &SkillStore, wait: std::time::Duration) -> Result<PeerSyncGuard> {
     let path = store.db_path().with_file_name(PEER_SYNC_LOCK_FILE);
-    let file = match std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(&path)
-    {
-        Ok(file) => file,
-        Err(err) => {
-            log::warn!("[peer_sync] 无法打开同步锁 {}: {err}", path.display());
-            return Ok(PeerSyncGuard {
-                _file: None,
-                _local: local,
-            });
-        }
-    };
-    let deadline = std::time::Instant::now() + PEER_SYNC_LOCK_WAIT;
-    let mut waited = false;
+        .map_err(|e| anyhow::anyhow!("SYNC_LOCK_UNAVAILABLE|{}: {e}", path.display()))?;
+    let deadline = std::time::Instant::now() + wait;
     loop {
         match file.try_lock() {
-            Ok(()) => {
-                return Ok(PeerSyncGuard {
-                    _file: Some(file),
-                    _local: local,
-                })
-            }
+            Ok(()) => return Ok(PeerSyncGuard { _file: file }),
             Err(std::fs::TryLockError::WouldBlock) => {
                 if std::time::Instant::now() >= deadline {
-                    anyhow::bail!("SYNC_BUSY|another Skills Hub process is syncing");
-                }
-                if !waited {
-                    waited = true;
-                    log::info!("[peer_sync] 另一个进程正在同步，等待其完成");
+                    anyhow::bail!("SYNC_BUSY|another Skills Hub operation is syncing, retry later");
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
-            Err(std::fs::TryLockError::Error(err)) => {
-                log::warn!("[peer_sync] 同步锁不可用 {}: {err}", path.display());
-                return Ok(PeerSyncGuard {
-                    _file: None,
-                    _local: local,
-                });
+            Err(std::fs::TryLockError::Error(e)) => {
+                anyhow::bail!("SYNC_LOCK_UNAVAILABLE|{}: {e}", path.display());
             }
         }
     }
 }
 
 fn reconcile_with_copy(
+    guard: &PeerSyncGuard,
     store: &SkillStore,
     skill: &SkillRecord,
     require_stable: bool,
@@ -388,11 +383,11 @@ fn reconcile_with_copy(
 ) -> Result<ReconcileOutcome> {
     // CLI and GUI keep their existing confirmation policy. Consume old pending
     // evidence even on conflicts, unchanged inputs and failed reads.
-    let _guard = lock_peer_sync(store)?;
     let previous = pending_slots()
         .lock()
         .map_err(|_| anyhow::anyhow!("pending lock poisoned"))?
         .remove(&skill.id);
+    push_ignore_rules_to_targets(guard, store, skill)?;
     let baseline: Snapshot = store
         .get_skill_baseline(&skill.id)?
         .into_iter()
@@ -641,7 +636,7 @@ fn reconcile_with_copy(
             .prefix("skills-hub-sync-")
             .tempdir()?;
         super::sync_engine::copy_dir_recursive(src_path, dir.path())?;
-        super::sync_engine::carry_over_skillignore(src_path, dir.path());
+        super::sync_engine::carry_over_skillignore(guard, src_path, dir.path())?;
         anyhow::ensure!(
             checked_snapshot(dir.path())? == *src_snap,
             "source changed while staging: {from_label}"
@@ -703,59 +698,60 @@ fn reconcile_with_copy(
 ///
 /// 合并口径是并集：任何一处已有的条目都不会被删掉，因此不会因为对齐而让某个
 /// 软件失去对自家私有目录的保护。
-pub fn push_ignore_rules_to_targets(store: &SkillStore, skill: &SkillRecord) {
-    if skill.central_path.trim().is_empty() {
-        return;
+pub fn push_ignore_rules_to_targets(
+    guard: &PeerSyncGuard,
+    store: &SkillStore,
+    skill: &SkillRecord,
+) -> Result<()> {
+    let (dirs, union) = ignore_rule_plan(store, skill)?;
+    if !union.is_empty() {
+        let merged = union.join("\n");
+        for dir in dirs {
+            super::sync_engine::merge_ignore_rules(guard, &merged, &dir)?;
+        }
     }
-    let central = PathBuf::from(&skill.central_path);
-    if !central.is_dir() {
-        return;
-    }
+    Ok(())
+}
 
-    let Ok(targets) = store.list_skill_targets(&skill.id) else {
-        return;
-    };
-    let copy_dirs: Vec<PathBuf> = targets
-        .iter()
-        .filter(|t| crate::commands::verify_bound_target(store, t).is_ok())
-        .map(|t| PathBuf::from(&t.target_path))
-        .filter(|p| p.is_dir() && p != &central)
-        .collect();
+fn ignore_rule_plan(
+    store: &SkillStore,
+    skill: &SkillRecord,
+) -> Result<(Vec<PathBuf>, Vec<String>)> {
+    let central = PathBuf::from(&skill.central_path);
+    let targets = store.list_skill_targets(&skill.id)?;
+    let mut dirs = Vec::new();
+    if !skill.central_path.trim().is_empty() && central.is_dir() {
+        dirs.push(central.clone());
+    }
+    dirs.extend(
+        targets
+            .iter()
+            .filter(|t| {
+                t.status != "disabled" && crate::commands::verify_bound_target(store, t).is_ok()
+            })
+            .map(|t| PathBuf::from(&t.target_path))
+            .filter(|p| p.is_dir() && p != &central),
+    );
 
     // 汇总所有位置（母库 + 副本）已有的规则行，取并集。
-    // 不用闭包：闭包要可变借用 `union`，后面还要读它，写成普通循环更稳妥。
-    let mut dirs: Vec<&Path> = vec![central.as_path()];
-    dirs.extend(copy_dirs.iter().map(|p| p.as_path()));
-
     let mut union: Vec<String> = Vec::new();
     if targets.iter().any(|t| t.tool == super::bot_sync::TOOL) {
         union.extend(super::bot_sync::PRIVATE.lines().map(str::to_owned));
     }
     for dir in &dirs {
-        let Ok(content) = std::fs::read_to_string(dir.join(".skillignore")) else {
-            continue;
-        };
+        let content = super::sync_engine::read_ignore_rules(dir)?;
         for line in content.lines() {
             let trimmed = line.trim().trim_start_matches('\u{feff}').trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            let norm = trimmed.trim_end_matches('/').to_string();
-            if !union.iter().any(|x| x == &norm) {
+            let norm = trimmed.replace('\\', "/").trim_matches('/').to_string();
+            if !norm.is_empty() && !union.contains(&norm) {
                 union.push(norm);
             }
         }
     }
-    if union.is_empty() {
-        return;
-    }
-
-    let merged = union.join("\n") + "\n";
-    // 母库自己也补齐：它可能原本没有规则，而副本早已有。
-    crate::core::sync_engine::merge_ignore_rules(&merged, &central);
-    for dir in &copy_dirs {
-        crate::core::sync_engine::merge_ignore_rules(&merged, dir);
-    }
+    Ok((dirs, union))
 }
 
 /// 对所有技能跑一遍，返回 (采纳数, 冲突数, 无变化数)
@@ -763,11 +759,6 @@ pub fn reconcile_all(store: &SkillStore) -> Result<(usize, usize, usize)> {
     let skills = store.list_skills()?;
     let (mut adopted, mut conflicts, mut unchanged) = (0usize, 0usize, 0usize);
     for skill in &skills {
-        // 规则下发独立于内容同步：`.skillignore` 既不参与快照比对（在
-        // DEFAULT_IGNORES 里），也不参与整目录复制，所以内容全一致时
-        // reconcile_skill 会直接返回 NoChange，补发逻辑永远轮不到。规则缺失
-        // 的后果是下一次整目录替换把私有内容一起清掉，因此必须每轮都补。
-        push_ignore_rules_to_targets(store, skill);
         match reconcile_skill(store, skill, true) {
             Ok(ReconcileOutcome::Adopted { from, updated }) => {
                 adopted += 1;
@@ -809,7 +800,7 @@ pub fn reconcile_all(store: &SkillStore) -> Result<(usize, usize, usize)> {
                 unchanged += 1;
             }
             Ok(ReconcileOutcome::NoChange) => unchanged += 1,
-            Err(err) => log::warn!("[peer_sync] {} 处理失败: {err:#}", skill.name),
+            Err(err) => return Err(err),
         }
     }
     Ok((adopted, conflicts, unchanged))
@@ -979,57 +970,147 @@ pub(crate) fn snapshot_with_time(root: &Path) -> (String, u64) {
 /// 改完、收回母库」这个最常见的场景失效——副本之间对齐了，母库却还是旧的。
 /// 这正是 CLAUDE/Codex 里改完 skill 后母库不动的原因。
 pub fn adopt_from(store: &SkillStore, skill: &SkillRecord, source_path: &Path) -> Result<usize> {
-    let _guard = lock_peer_sync(store)?;
+    let guard = lock_peer_sync(store)?;
+    adopt_from_locked(&guard, store, skill, source_path)
+}
+
+pub fn adopt_from_locked(
+    guard: &PeerSyncGuard,
+    store: &SkillStore,
+    skill: &SkillRecord,
+    source_path: &Path,
+) -> Result<usize> {
+    let changed = copy_explicit(Some(guard), store, skill, source_path, true)?;
+    Ok(changed.len())
+}
+
+/// Push never changes the baseline. Without a guard this is a read-only
+/// preview, including the same rule union that an actual push would apply.
+pub fn push_central(
+    guard: Option<&PeerSyncGuard>,
+    store: &SkillStore,
+    skill: &SkillRecord,
+) -> Result<Vec<(String, PathBuf)>> {
+    copy_explicit(guard, store, skill, Path::new(&skill.central_path), false)
+}
+
+fn copy_explicit(
+    guard: Option<&PeerSyncGuard>,
+    store: &SkillStore,
+    skill: &SkillRecord,
+    source: &Path,
+    adopt: bool,
+) -> Result<Vec<(String, PathBuf)>> {
+    use super::sync_engine::read_ignore_rules;
+    use crate::commands::verify_bound_target;
+    let central = Path::new(&skill.central_path);
+    anyhow::ensure!(central.is_dir(), "CENTRAL_MISSING|{}", central.display());
     let targets = store.list_skill_targets(&skill.id)?;
+    let source_target = targets.iter().find(|t| Path::new(&t.target_path) == source);
+    anyhow::ensure!(
+        source == central || source_target.is_some(),
+        "SOURCE_CHANGED"
+    );
+    if let Some(t) = source_target {
+        anyhow::ensure!(t.status != "disabled", "SOURCE_DISABLED");
+        verify_bound_target(store, t)?;
+    }
+    anyhow::ensure!(
+        source.join("SKILL.md").is_file(),
+        "EMPTY_SOURCE|{}",
+        source.display()
+    );
+    let mut peers = vec![(CENTRAL_LABEL.to_owned(), central, None)];
     for t in &targets {
-        if t.tool == super::bot_sync::TOOL {
-            super::bot_sync::verify_target(store, t)?;
+        let path = Path::new(&t.target_path);
+        if t.status == "disabled" || peers.iter().any(|(_, p, _)| *p == path) {
+            continue;
+        }
+        verify_bound_target(store, t)?;
+        anyhow::ensure!(
+            path.is_dir() || (adopt && !path.try_exists()?),
+            "TARGET_MISSING|{}",
+            path.display()
+        );
+        peers.push((label_for(t), path, Some(t)));
+    }
+    let extra = if let Some(guard) = guard {
+        push_ignore_rules_to_targets(guard, store, skill)?;
+        Vec::new()
+    } else {
+        ignore_rule_plan(store, skill)?.1
+    };
+    let fingerprint = |path: &Path| -> Result<_> {
+        let rules = read_ignore_rules(path)?;
+        let hash = if path.try_exists()? {
+            Some(super::content_hash::hash_dir_with_rules(path, &extra)?)
+        } else {
+            None
+        };
+        Ok((hash, rules))
+    };
+    let snap = checked_snapshot_with_rules(source, &extra)?;
+    anyhow::ensure!(
+        snap.contains_key("SKILL.md"),
+        "EMPTY_SOURCE|{}",
+        source.display()
+    );
+    let original = fingerprint(source)?;
+    let mut pending = Vec::new();
+    for (label, path, target) in &peers {
+        if *path == source {
+            continue;
+        }
+        let before = fingerprint(path)?;
+        if before.0 != original.0 {
+            pending.push((label.clone(), path.to_path_buf(), *target, before));
         }
     }
-    let snap = snapshot(source_path);
-    if snap.is_empty() {
-        anyhow::bail!("EMPTY_SOURCE|{}", source_path.display());
-    }
-
-    let entries: Vec<(String, String, i64)> = snap
+    let changes = pending
         .iter()
-        .map(|(rel, (hash, size))| (rel.clone(), hash.clone(), *size))
+        .map(|(label, path, _, _)| (label.clone(), path.clone()))
         .collect();
-    store.replace_skill_baseline(&skill.id, &entries)?;
-
-    let mut updated = 0usize;
-
-    // 母库先对齐。源本身就在母库时跳过，否则会自己覆盖自己（还会把目录搬进回收站）。
-    let central = PathBuf::from(&skill.central_path);
-    if central != source_path && central.is_dir() && snapshot(&central) != snap {
-        match sync_dir_copy_with_overwrite(source_path, &central, true) {
-            Ok(_) => updated += 1,
-            Err(err) => log::warn!(
-                "[peer_sync] 采用 {} 时更新母库 {} 失败: {err:#}",
-                source_path.display(),
-                central.display()
-            ),
+    let Some(guard) = guard else {
+        return Ok(changes);
+    };
+    if !pending.is_empty() {
+        // Freeze the source so an editor saving during fan-out cannot mix revisions.
+        let stage = tempfile::Builder::new()
+            .prefix("skills-hub-sync-")
+            .tempdir()?;
+        super::sync_engine::copy_dir_recursive(source, stage.path())?;
+        super::sync_engine::carry_over_skillignore(guard, source, stage.path())?;
+        anyhow::ensure!(fingerprint(stage.path())?.0 == original.0, "SOURCE_CHANGED");
+        for (label, path, target, before) in pending {
+            if let Some(t) = source_target {
+                verify_bound_target(store, t)?;
+            }
+            if let Some(t) = target {
+                verify_bound_target(store, t)?;
+            }
+            anyhow::ensure!(fingerprint(source)? == original, "SOURCE_CHANGED");
+            anyhow::ensure!(fingerprint(&path)? == before, "TARGET_CHANGED|{label}");
+            sync_dir_copy_with_overwrite(guard, stage.path(), &path, true)?;
+            anyhow::ensure!(fingerprint(&path)?.0 == original.0, "VERIFY_FAILED|{label}");
         }
     }
-
-    for target in targets {
-        let path = PathBuf::from(&target.target_path);
-        if path == source_path {
-            continue;
+    for (label, path, target) in peers {
+        if let Some(t) = target {
+            verify_bound_target(store, t)?;
         }
-        if snapshot(&path) == snap {
-            continue;
-        }
-        match sync_dir_copy_with_overwrite(source_path, &path, true) {
-            Ok(_) => updated += 1,
-            Err(err) => log::warn!(
-                "[peer_sync] 采用 {} 时更新 {} 失败: {err:#}",
-                source_path.display(),
-                target.target_path
-            ),
-        }
+        anyhow::ensure!(fingerprint(path)?.0 == original.0, "VERIFY_FAILED|{label}");
     }
-    Ok(updated)
+    anyhow::ensure!(fingerprint(source)? == original, "SOURCE_CHANGED");
+    if adopt {
+        anyhow::ensure!(checked_snapshot(source)? == snap, "SOURCE_CHANGED");
+        // Neither a failed write nor an incomplete verification may advance the baseline.
+        let entries: Vec<_> = snap
+            .into_iter()
+            .map(|(rel, (hash, size))| (rel, hash, size))
+            .collect();
+        store.replace_skill_baseline(&skill.id, &entries)?;
+    }
+    Ok(changes)
 }
 
 #[cfg(test)]

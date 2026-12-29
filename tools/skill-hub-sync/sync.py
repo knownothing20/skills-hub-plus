@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import errno
 import os
 import shutil
 import sqlite3
@@ -59,7 +60,8 @@ def config_root() -> Path:
         return Path(os.environ["APPDATA"])
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support"
-    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    data = Path(os.environ.get("XDG_DATA_HOME", ""))
+    return data if data.is_absolute() else Path.home() / ".local/share"
 
 
 def default_db() -> Path:
@@ -69,9 +71,8 @@ def default_db() -> Path:
 def connect(db: Path, writable: bool = False) -> sqlite3.Connection:
     if not db.is_file():
         raise SystemExit(f"找不到数据库：{db}")
-    if writable:
-        return sqlite3.connect(db)
-    return sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    mode = "rw" if writable else "ro"
+    return sqlite3.connect(db.resolve(strict=True).as_uri() + "?mode=" + mode, uri=True)
 
 
 # ---------------------------------------------------------------- 跨进程同步锁
@@ -89,7 +90,9 @@ def _try_lock(fd: int) -> bool:
         try:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             return True
-        except OSError:
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
             return False
     import fcntl
     try:
@@ -112,7 +115,7 @@ def _unlock(fd: int) -> None:
 class SyncLock:
     """持有期间 Skills Hub 主程序和 CLI 都不会改写副本。
 
-    锁文件打不开时只提示并继续，与 Rust 侧一致：辅助保护失效不能让同步整体不可用。
+    无法取得同步锁时终止本轮写入。
     """
 
     def __init__(self, db: Path):
@@ -123,20 +126,18 @@ class SyncLock:
     def __enter__(self) -> "SyncLock":
         try:
             self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
-        except OSError as exc:
-            print(f"⚠ 无法打开同步锁 {self.path}：{exc}，继续执行", file=sys.stderr)
-            return self
-        deadline = time.monotonic() + LOCK_WAIT_SECONDS
-        announced = False
-        while not _try_lock(self.fd):
-            if time.monotonic() >= deadline:
+            deadline = time.monotonic() + LOCK_WAIT_SECONDS
+            while not _try_lock(self.fd):
+                if time.monotonic() >= deadline:
+                    raise SystemExit("SYNC_BUSY|等待同步锁超时，请稍后重试")
+                time.sleep(0.2)
+        except BaseException as exc:
+            if self.fd is not None:
                 os.close(self.fd)
                 self.fd = None
-                raise SystemExit("Skills Hub 正在同步，等待超时；请稍后重试")
-            if not announced:
-                announced = True
-                print("Skills Hub 正在同步，等待其完成…", file=sys.stderr)
-            time.sleep(0.2)
+            if isinstance(exc, OSError):
+                raise SystemExit(f"SYNC_LOCK_UNAVAILABLE|无法锁定 {self.path}，停止写入。{exc}") from exc
+            raise
         self.locked = True
         return self
 
@@ -828,16 +829,14 @@ def main() -> int:
     p_adopt.add_argument("--dry-run", action="store_true")
 
     args = ap.parse_args()
-    db = Path(args.db)
+    db = Path(args.db).expanduser().resolve()
 
     if args.cmd == "status":
         return cmd_status(connect(db), args.needle, args.json, db)
     if args.cmd == "diff":
         return cmd_diff(connect(db), args.skill, db)
 
-    conn = connect(db, writable=True)
-
-    def run() -> int:
+    def run(conn) -> int:
         if args.cmd == "pull":
             return cmd_pull(conn, args.needle, args.dry_run, db, Path.home())
         if args.cmd == "push":
@@ -847,10 +846,14 @@ def main() -> int:
         return 1
 
     # 预演只读不写，不需要和主程序抢锁。
-    if getattr(args, "dry_run", False):
-        return run()
-    with SyncLock(db):
-        return run()
+    from contextlib import closing
+    if args.dry_run:
+        with closing(connect(db)) as conn:
+            return run(conn)
+    if not db.is_file():
+        raise SystemExit(f"找不到数据库：{db}")
+    with SyncLock(db), closing(connect(db, writable=True)) as conn:
+        return run(conn)
 
 
 if __name__ == "__main__":
