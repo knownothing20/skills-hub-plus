@@ -66,6 +66,14 @@ jobs:
       - name: Install frontend deps
         run: npm ci
 
+      # A manual build must never ship a commit that skipped these gates,
+      # even when CI was disabled for the push that produced it.
+      - name: Privacy audit
+        run: npm run check:privacy
+
+      - name: Frontend tests
+        run: npm test
+
       - name: Prepare Tauri signing key
         shell: bash
         env:
