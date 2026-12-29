@@ -60,6 +60,17 @@ fn notify_sync_conflict<R: tauri::Runtime>(app: &tauri::AppHandle<R>, conflicts:
         .show();
 }
 
+/// 托盘「立即同步」是用户主动发起的，无论窗口是否可见都回报结果。
+fn notify_tray_result<R: tauri::Runtime>(app: &tauri::AppHandle<R>, body: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app
+        .notification()
+        .builder()
+        .title("Skills Hub")
+        .body(body)
+        .show();
+}
+
 /// 托盘句柄：需要能在别处换图标，所以存进全局状态。
 struct TrayHandle<R: tauri::Runtime>(tauri::tray::TrayIcon<R>);
 
@@ -307,7 +318,9 @@ pub fn run() {
             app.manage(Arc::new(core::overview::OverviewCache::default()));
             app.manage(Arc::new(CancelToken::new()));
 
-            if let Err(err) = core::central_repo::migrate_legacy_central_if_needed(app.handle(), &store) {
+            if let Err(err) =
+                core::central_repo::migrate_legacy_central_if_needed(app.handle(), &store)
+            {
                 log::warn!("legacy central migration warning: {err:#}");
             }
 
@@ -315,8 +328,10 @@ pub fn run() {
             let store_clone = store.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 // live_sync runs the same stability check at startup and on later changes.
-                if let Err(err) = core::central_repo::resolve_central_repo_path(&handle_clone,&store_clone)
-                    .and_then(|root|core::central_repo::ensure_central_repo(&root)) {
+                if let Err(err) =
+                    core::central_repo::resolve_central_repo_path(&handle_clone, &store_clone)
+                        .and_then(|root| core::central_repo::ensure_central_repo(&root))
+                {
                     log::warn!("Central root unavailable: {err:#}");
                 }
                 core::installer::backfill_skill_descriptions(&store_clone);
@@ -325,16 +340,16 @@ pub fn run() {
                 // 正常路径会自己收掉，但进程被杀/断电、或 Windows 上回收站写入被
                 // 占用时会残留：既占空间，又因为里面还带着 SKILL.md 而被递归扫描的
                 // 宿主当成重复技能列出来。只动一小时以前的，避免撞上正在进行的操作。
-                const RESIDUE_MAX_AGE: std::time::Duration =
-                    std::time::Duration::from_secs(3600);
+                const RESIDUE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
 
-                if let Ok(central_root) = core::central_repo::resolve_central_repo_path(
-                    &handle_clone,
-                    &store_clone,
-                ) {
+                if let Ok(central_root) =
+                    core::central_repo::resolve_central_repo_path(&handle_clone, &store_clone)
+                {
                     match core::temp_cleanup::cleanup_residue(&central_root, RESIDUE_MAX_AGE) {
                         Ok(0) => {}
-                        Ok(n) => log::info!("cleaned {n} stale staging dirs under {:?}", central_root),
+                        Ok(n) => {
+                            log::info!("cleaned {n} stale staging dirs under {:?}", central_root)
+                        }
                         Err(err) => log::warn!("staging cleanup warning: {err:#}"),
                     }
                 }
@@ -343,10 +358,8 @@ pub fn run() {
                 // 是删除前 rename 到同卷的暂存名）。以前只扫母库，工具根从没清过，
                 // 实测在 workbuddy / antigravity / doubao / codex 等处堆积了 29 个。
                 let managed_roots = core::tool_adapters::managed_skill_roots(&store_clone);
-                let cleaned = core::temp_cleanup::cleanup_residue_roots(
-                    &managed_roots,
-                    RESIDUE_MAX_AGE,
-                );
+                let cleaned =
+                    core::temp_cleanup::cleanup_residue_roots(&managed_roots, RESIDUE_MAX_AGE);
                 if cleaned > 0 {
                     log::info!(
                         "cleaned {cleaned} stale staging dirs across {} tool skill roots",
@@ -357,7 +370,10 @@ pub fn run() {
                 // 如果启用了自动备份，启动时异步静默更新备份
                 let config = core::backup::get_backup_config(&store_clone);
                 if config.enabled {
-                    log::info!("running initial silent auto-backup to {:?}", config.backup_dir);
+                    log::info!(
+                        "running initial silent auto-backup to {:?}",
+                        config.backup_dir
+                    );
                     let _ = core::backup::perform_backup(&handle_clone, &store_clone, None);
                 }
             });
@@ -366,24 +382,18 @@ pub fn run() {
             let show_item = MenuItem::with_id(app, "show", "显示 Skills Hub", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let central_skills_path = core::central_repo::app_install_skills_dir();
-            let central_title = format!("📂 打开技能中心母库 ({})", central_skills_path.to_string_lossy());
-            let central_item = MenuItem::with_id(
-                app,
-                "open_central",
-                &central_title,
-                true,
-                None::<&str>,
-            )?;
+            let central_title = format!(
+                "📂 打开技能中心母库 ({})",
+                central_skills_path.to_string_lossy()
+            );
+            let central_item =
+                MenuItem::with_id(app, "open_central", &central_title, true, None::<&str>)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let sync_item = MenuItem::with_id(
-                app,
-                "sync_now",
-                "🔄 立即同步到所有工具",
-                true,
-                None::<&str>,
-            )?;
+            let sync_item =
+                MenuItem::with_id(app, "sync_now", "🔄 立即同步到所有工具", true, None::<&str>)?;
             let sep3 = PredefinedMenuItem::separator(app)?;
-            let quit_item = MenuItem::with_id(app, "quit", "❌ 退出 Skills Hub", true, None::<&str>)?;
+            let quit_item =
+                MenuItem::with_id(app, "quit", "❌ 退出 Skills Hub", true, None::<&str>)?;
 
             let tray_menu = Menu::with_items(
                 app,
@@ -413,15 +423,27 @@ pub fn run() {
                             open_folder_in_explorer(&central_skills_path);
                         }
                         "sync_now" => {
-                            let store = app_handle.state::<SkillStore>().inner().clone();
-                            tauri::async_runtime::spawn(async move {
-                                log::info!("manual copy sync triggered from system tray");
-                                match core::peer_sync::reconcile_all(&store) {
-                                    Ok((adopted, conflicts, unchanged)) => log::info!(
-                                        "manual peer sync: 采纳 {adopted} 个，冲突 {conflicts} 个，无变化 {unchanged} 个"
-                                    ),
-                                    Err(err) => log::warn!("manual peer sync failed: {err:#}"),
-                                }
+                            // 交给事件线程：和后台自动同步共用稳定复核、失败重试、
+                            // 冲突图标与界面刷新。等待回报会阻塞，所以放独立线程，
+                            // 不占异步运行时的工作线程。
+                            let app = app_handle.clone();
+                            std::thread::spawn(move || {
+                                log::info!("manual full sync requested from system tray");
+                                let body = match live_sync::request_full_sync(&app) {
+                                    Ok(report) => {
+                                        log::info!("manual full sync: {report:?}");
+                                        report.tray_summary()
+                                    }
+                                    Err(err) => {
+                                        log::warn!("manual full sync: {err:#}");
+                                        if err.to_string().starts_with("SYNC_TIMEOUT") {
+                                            "同步仍在后台进行，完成后会自动刷新".to_string()
+                                        } else {
+                                            format!("同步未完成：{err:#}")
+                                        }
+                                    }
+                                };
+                                notify_tray_result(&app, &body);
                             });
                         }
                         "quit" => {
@@ -460,16 +482,16 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 attach_tray_close(&window);
             } else if app.try_state::<TrayHandle<tauri::Wry>>().is_none() {
-                let _=show_or_create_main_window(app.handle());
+                let _ = show_or_create_main_window(app.handle());
             }
             touch_activity_now();
 
-            // The event worker owns both the initial check and later confirmations.
-            {
-                let handle = app.handle().clone();
-                let store = app.state::<SkillStore>().inner().clone();
-                std::thread::spawn(move || live_sync::run(handle, store));
-            }
+            // The event worker owns the initial check, later confirmations and
+            // every manual full sync (tray and UI).
+            live_sync::start(
+                app.handle().clone(),
+                app.state::<SkillStore>().inner().clone(),
+            );
 
             // 界面隐藏后闲置 5 分钟：销毁 WebView，把内存还给系统。
             // 只销毁隐藏的窗口——可见时突然消失太突兀。
@@ -492,7 +514,9 @@ pub fn run() {
                     }
                     let idle = now_ms().saturating_sub(LAST_ACTIVITY_MS.load(Ordering::Relaxed));
                     if idle >= idle_limit_ms {
-                        log::info!("window hidden and idle {idle}ms: destroying webview to free memory");
+                        log::info!(
+                            "window hidden and idle {idle}ms: destroying webview to free memory"
+                        );
                         let _ = window.destroy();
                     }
                 });

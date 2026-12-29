@@ -7,6 +7,7 @@ use crate::core::{
     stale_copies,
 };
 use notify::{Event, EventKind, RecursiveMode, Watcher};
+use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     hash::{Hash, Hasher},
@@ -22,6 +23,124 @@ use tauri::{Emitter, Manager};
 const QUIET: Duration = Duration::from_millis(850);
 const CONFIRM: Duration = Duration::from_secs(2);
 const AUDIT: Duration = Duration::from_secs(300);
+/// 手动全量同步最多跟进几轮稳定复核再回报；之后仍在写入的留给后台继续处理。
+const FULL_SYNC_ROUNDS: u8 = 4;
+/// 等待后台线程回报的上限。超时不取消同步，只是先告诉调用方「仍在进行」。
+const FULL_SYNC_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// 事件线程的唯一入口：文件变化提示和手动全量同步请求走同一个队列，
+/// 由同一套稳定复核、失败重试、冲突提示和界面刷新逻辑处理。
+pub(crate) enum Msg {
+    Fs(Event),
+    FullSync(mpsc::Sender<FullSyncReport>),
+}
+
+/// 一次手动全量同步的结果。每个技能只归入一类，优先级：失败 > 冲突 > 待复核 > 已采纳 > 无变化。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FullSyncReport {
+    pub adopted: usize,
+    pub unchanged: usize,
+    /// 内容仍在变化，尚未通过两轮一致的稳定复核；后台会继续跟进。
+    pub pending: usize,
+    /// 多份副本各改各的、回滚到历史版本或文件过多，需要用户处理。
+    pub conflicts: usize,
+    /// 读写出错；后台巡检会继续重试。
+    pub failed: usize,
+}
+
+impl FullSyncReport {
+    /// 托盘通知用的中文摘要（托盘菜单本身也是中文）。
+    pub(crate) fn tray_summary(&self) -> String {
+        let mut parts = vec![format!(
+            "采纳 {} 个，无变化 {} 个",
+            self.adopted, self.unchanged
+        )];
+        if self.pending > 0 {
+            parts.push(format!("{} 个仍在写入，稍后自动复核", self.pending));
+        }
+        if self.conflicts > 0 {
+            parts.push(format!("{} 个需要你处理", self.conflicts));
+        }
+        if self.failed > 0 {
+            parts.push(format!("{} 个失败，稍后自动重试", self.failed));
+        }
+        format!("同步完成：{}", parts.join("；"))
+    }
+}
+
+/// 托管在 Tauri 状态里的请求入口。
+pub(crate) struct LiveSync {
+    tx: mpsc::SyncSender<Msg>,
+}
+
+/// 建立事件队列并启动事件线程。必须在界面可能发起同步请求之前调用。
+pub(crate) fn start<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore) {
+    let (tx, rx) = mpsc::sync_channel::<Msg>(512);
+    app.manage(LiveSync { tx: tx.clone() });
+    std::thread::spawn(move || run(app, store, tx, rx));
+}
+
+/// 请求事件线程做一次全量同步，并等它跟进完稳定复核后回报。
+/// 阻塞调用：只能在 `spawn_blocking` 或独立线程里用。
+pub(crate) fn request_full_sync<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> anyhow::Result<FullSyncReport> {
+    let live = app
+        .try_state::<LiveSync>()
+        .ok_or_else(|| anyhow::anyhow!("SYNC_UNAVAILABLE|live sync is not running"))?;
+    let (reply, report) = mpsc::channel();
+    live.tx
+        .send(Msg::FullSync(reply))
+        .map_err(|_| anyhow::anyhow!("SYNC_UNAVAILABLE|live sync stopped"))?;
+    report
+        .recv_timeout(FULL_SYNC_TIMEOUT)
+        .map_err(|_| anyhow::anyhow!("SYNC_TIMEOUT|sync is still running in the background"))
+}
+
+/// 一个等待回报的全量同步请求。`ids` 在事件线程读到技能列表时才确定。
+struct Waiter {
+    reply: mpsc::Sender<FullSyncReport>,
+    ids: Option<BTreeSet<String>>,
+    adopted: BTreeSet<String>,
+    rounds: u8,
+}
+
+fn summarize(ids: &BTreeSet<String>, adopted: &BTreeSet<String>, state: &State) -> FullSyncReport {
+    let mut report = FullSyncReport::default();
+    for id in ids {
+        if state.failed.contains(id) {
+            report.failed += 1;
+        } else if state.conflicts.contains(id) {
+            report.conflicts += 1;
+        } else if state.retry.contains(id) {
+            report.pending += 1;
+        } else if adopted.contains(id) {
+            report.adopted += 1;
+        } else {
+            report.unchanged += 1;
+        }
+    }
+    report
+}
+
+/// 本轮同步之后，回报已经跟进完的请求；仍在复核的保留到下一轮。
+fn settle_waiters(waiters: &mut Vec<Waiter>, state: &State, ran: bool) {
+    waiters.retain_mut(|w| {
+        let Some(ids) = &w.ids else {
+            return true;
+        };
+        if ran {
+            w.rounds += 1;
+        }
+        let waiting = ids.iter().any(|id| state.retry.contains(id));
+        if !ids.is_empty() && (!ran || (waiting && w.rounds < FULL_SYNC_ROUNDS)) {
+            return true;
+        }
+        let _ = w.reply.send(summarize(ids, &w.adopted, state));
+        false
+    });
+}
 
 fn key(path: &Path) -> String {
     let raw = path.to_string_lossy().replace('\\', "/");
@@ -256,8 +375,9 @@ impl State {
         store: &SkillStore,
         skills: &[SkillRecord],
         dirty: &BTreeSet<String>,
-    ) -> BTreeSet<String> {
+    ) -> (BTreeSet<String>, BTreeSet<String>) {
         let mut verified = BTreeSet::new();
+        let mut adopted_ids = BTreeSet::new();
         let before = self.conflicts.clone();
         self.conflicts
             .retain(|id| skills.iter().any(|s| &s.id == id));
@@ -301,6 +421,7 @@ impl State {
                     }
                     if let ReconcileOutcome::Adopted { from, updated } = outcome {
                         adopted += 1;
+                        adopted_ids.insert(id.clone());
                         log::info!(
                             "[live] {} adopted from {} -> {:?}",
                             skill.name,
@@ -327,7 +448,7 @@ impl State {
                 self.conflicts.len()
             );
         }
-        verified
+        (verified, adopted_ids)
     }
 }
 
@@ -373,8 +494,12 @@ impl CentralScan {
     }
 }
 
-pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore) {
-    let (tx, rx) = mpsc::sync_channel::<Event>(512);
+fn run<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    store: SkillStore,
+    tx: mpsc::SyncSender<Msg>,
+    rx: mpsc::Receiver<Msg>,
+) {
     let overflow = Arc::new(AtomicBool::new(false));
     let flag = overflow.clone();
     let send = tx.clone();
@@ -382,7 +507,7 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
         notify::recommended_watcher(move |event: notify::Result<Event>| match event {
             Ok(e) if matches!(e.kind, EventKind::Access(_)) => {}
             Ok(e) if !e.need_rescan() && !e.paths.is_empty() => {
-                if send.try_send(e).is_err() {
+                if send.try_send(Msg::Fs(e)).is_err() {
                     flag.store(true, Ordering::Relaxed);
                 }
             }
@@ -392,6 +517,7 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
         .ok();
     // Keep the receiver connected even if the platform lacks a watcher.
     let _keepalive = tx;
+    let mut waiters: Vec<Waiter> = Vec::new();
     let cache = app
         .state::<Arc<crate::core::overview::OverviewCache>>()
         .inner()
@@ -417,17 +543,32 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
             .chain(flush_at)
             .chain(confirm_at)
             .fold(next_audit.min(next_registry_check), Instant::min);
-        if let Ok(event) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            if events.len() < 1024 {
-                events.extend(event.paths);
-            } else {
-                overflow.store(true, Ordering::Relaxed);
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Msg::Fs(event)) => {
+                if events.len() < 1024 {
+                    events.extend(event.paths);
+                } else {
+                    overflow.store(true, Ordering::Relaxed);
+                }
+                flush_at.get_or_insert_with(|| Instant::now() + QUIET);
+                if Instant::now() < deadline.min(flush_at.unwrap()) {
+                    continue;
+                }
             }
-            flush_at.get_or_insert_with(|| Instant::now() + QUIET);
-            if Instant::now() < deadline.min(flush_at.unwrap()) {
-                continue;
+            // A manual request skips the quiet window: the user is waiting.
+            Ok(Msg::FullSync(reply)) => {
+                waiters.push(Waiter {
+                    reply,
+                    ids: None,
+                    adopted: BTreeSet::new(),
+                    rounds: 0,
+                });
             }
+            Err(_) => {}
         }
+        // Derived from the queue, not this wake-up: a request survives a pass
+        // that bailed out early (registry unavailable) until it is scheduled.
+        let full = waiters.iter().any(|w| w.ids.is_none());
         let now = Instant::now();
         let lost = overflow.swap(false, Ordering::Relaxed);
         // Re-index newly assigned peers without waiting for the five-minute audit.
@@ -440,7 +581,7 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
                 membership = keys;
             }
         }
-        let mut audit = now >= next_audit || lost || changed;
+        let mut audit = now >= next_audit || lost || changed || full;
         let mut discovery = audit || confirm_at.is_some_and(|at| now >= at);
         let flush = flush_at.is_some_and(|t| now >= t);
         if lost || flush {
@@ -542,13 +683,28 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
                 dirty.len()
             );
         }
-        if initial && !stale_copies::auto_refresh_stale_copies_enabled(&store) {
+        if full {
+            let ids: BTreeSet<String> = skills.iter().map(|s| s.id.clone()).collect();
+            dirty.extend(ids.iter().cloned());
+            for w in waiters.iter_mut().filter(|w| w.ids.is_none()) {
+                w.ids = Some(ids.clone());
+            }
+        }
+        // An explicit request is the user's go-ahead even with auto refresh off.
+        if initial && !full && !stale_copies::auto_refresh_stale_copies_enabled(&store) {
             dirty.clear();
         }
         initial = false;
         let refresh_bots = audit || discovery || !dirty.is_empty();
+        let ran = !dirty.is_empty();
         if !dirty.is_empty() {
-            let verified = state.sync(&app, &store, &skills, &dirty);
+            let (verified, adopted) = state.sync(&app, &store, &skills, &dirty);
+            for w in &mut waiters {
+                if let Some(ids) = &w.ids {
+                    w.adopted
+                        .extend(adopted.iter().filter(|id| ids.contains(*id)).cloned());
+                }
+            }
             let mut stable = BTreeMap::new();
             for id in verified {
                 if let Some(digest) = state.fingerprint(&index, &id) {
@@ -582,6 +738,7 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
                 retry_at = Some(Instant::now() + CONFIRM);
             }
         }
+        settle_waiters(&mut waiters, &state, ran);
         // Reconcile membership after content sync so an edit never gets replaced on audit.
         if refresh_bots {
             if let Err(e) = crate::core::bot_sync::auto_sync(&store) {
@@ -594,6 +751,113 @@ pub(crate) fn run<R: tauri::Runtime>(app: tauri::AppHandle<R>, store: SkillStore
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ids(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn waiter(ids: Option<BTreeSet<String>>) -> (Waiter, mpsc::Receiver<FullSyncReport>) {
+        let (reply, rx) = mpsc::channel();
+        (
+            Waiter {
+                reply,
+                ids,
+                adopted: BTreeSet::new(),
+                rounds: 0,
+            },
+            rx,
+        )
+    }
+
+    #[test]
+    fn full_sync_report_puts_each_skill_in_exactly_one_bucket() {
+        let mut state = State::default();
+        // A failure is also recorded as needing review; it must count once, as failed.
+        state.failed.insert("a".into());
+        state.conflicts.insert("a".into());
+        state.conflicts.insert("b".into());
+        state.retry.insert("c".into());
+        let adopted = ids(&["c", "d"]);
+        assert_eq!(
+            summarize(&ids(&["a", "b", "c", "d", "e"]), &adopted, &state),
+            FullSyncReport {
+                adopted: 1,
+                unchanged: 1,
+                pending: 1,
+                conflicts: 1,
+                failed: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn full_sync_waits_for_stability_confirmation_before_reporting() {
+        let mut state = State::default();
+        state.retry.insert("a".into());
+        let (w, rx) = waiter(Some(ids(&["a", "b"])));
+        let mut waiters = vec![w];
+        // A wake-up that synced nothing never counts as a round.
+        settle_waiters(&mut waiters, &state, false);
+        settle_waiters(&mut waiters, &state, true);
+        assert_eq!(waiters.len(), 1);
+        assert!(rx.try_recv().is_err());
+        state.retry.clear();
+        waiters[0].adopted.insert("a".into());
+        settle_waiters(&mut waiters, &state, true);
+        assert!(waiters.is_empty());
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            FullSyncReport {
+                adopted: 1,
+                unchanged: 1,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn full_sync_reports_still_pending_after_bounded_rounds() {
+        let mut state = State::default();
+        state.retry.insert("a".into());
+        let (w, rx) = waiter(Some(ids(&["a"])));
+        let mut waiters = vec![w];
+        for _ in 1..FULL_SYNC_ROUNDS {
+            settle_waiters(&mut waiters, &state, true);
+        }
+        assert_eq!(waiters.len(), 1);
+        settle_waiters(&mut waiters, &state, true);
+        assert!(waiters.is_empty());
+        assert_eq!(rx.try_recv().unwrap().pending, 1);
+
+        // An empty library answers at once; an unscheduled request keeps waiting.
+        let (empty, empty_rx) = waiter(Some(BTreeSet::new()));
+        let (queued, _queued_rx) = waiter(None);
+        let mut waiters = vec![empty, queued];
+        settle_waiters(&mut waiters, &state, false);
+        assert_eq!(empty_rx.try_recv().unwrap(), FullSyncReport::default());
+        assert_eq!(waiters.len(), 1);
+        assert!(waiters[0].ids.is_none());
+    }
+
+    #[test]
+    fn tray_summary_mentions_only_non_empty_problem_buckets() {
+        let done = FullSyncReport {
+            adopted: 2,
+            unchanged: 5,
+            ..Default::default()
+        };
+        assert_eq!(done.tray_summary(), "同步完成：采纳 2 个，无变化 5 个");
+        let mixed = FullSyncReport {
+            pending: 1,
+            conflicts: 2,
+            failed: 3,
+            ..done
+        };
+        assert_eq!(
+            mixed.tray_summary(),
+            "同步完成：采纳 2 个，无变化 5 个；1 个仍在写入，稍后自动复核；2 个需要你处理；3 个失败，稍后自动重试"
+        );
+    }
     #[test]
     fn central_copy_must_settle_and_never_assigns_targets() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;

@@ -32,6 +32,7 @@ import SkillDetailView from './components/skills/SkillDetailView'
 import { listen } from '@tauri-apps/api/event'
 import CentralLibraryView from './components/skills/CentralLibraryView'
 import { describeMirrorFailure } from './components/skills/mirrorErrors'
+import { describeSyncAll, isSyncAllStillRunning } from './components/skills/syncAllSummary'
 import TitleBar from './components/skills/TitleBar'
 import Sidebar from './components/skills/Sidebar'
 import LoadingOverlay from './components/skills/LoadingOverlay'
@@ -78,6 +79,7 @@ import {
   getToolSyncState,
 } from './components/skills/skillSyncStatus'
 import type {
+  FullSyncReportDto,
   ManagedSkill,
   SharedSkillDirDto,
   SkillHealthDto,
@@ -213,35 +215,17 @@ function App() {
     setSyncAllBusy(true)
     setError(null)
     try {
-      const [adopted, conflicts, unchanged] = await invokeTauri<
-        [number, number, number]
-      >('reconcile_all_now', {})
-      if (conflicts > 0) {
-        setSuccessToastMessage(
-          t('status.syncAllWithConflicts', {
-            adopted,
-            conflicts,
-            unchanged,
-          }),
-        )
-      } else if (adopted > 0) {
-        setSuccessToastMessage(
-          t('status.syncAllDone', {
-            adopted,
-            unchanged,
-          }),
-        )
-      } else {
-        setSuccessToastMessage(
-          t('status.syncAllNothing', {
-            count: unchanged,
-          }),
-        )
-      }
+      // 后台事件线程执行，跟进完稳定复核才回报，结果分类见 describeSyncAll。
+      const report = await invokeTauri<FullSyncReportDto>('reconcile_all_now', {})
+      setSuccessToastMessage(describeSyncAll(report, t))
       await loadManagedSkills()
       refreshLibraryHealth()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (isSyncAllStillRunning(err)) {
+        setSuccessToastMessage(t('status.syncAllTimeout'))
+      } else {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
       setSyncAllBusy(false)
     }

@@ -132,6 +132,18 @@ export type StaleCopyStatusDto = {
   verdict: 'behind' | 'hand_edited' | 'conflict'
 }
 
+/** reconcile_all_now 的回报（Rust: live_sync::FullSyncReport）；每个技能只计入一类 */
+export type FullSyncReportDto = {
+  adopted: number
+  unchanged: number
+  /** 内容仍在写入，尚未通过稳定复核；后台会继续跟进 */
+  pending: number
+  /** 冲突、回滚或文件过多，需要用户处理 */
+  conflicts: number
+  /** 读写出错；后台会重试 */
+  failed: number
+}
+
 /** 从软件自己的配置里读出的账号身份；登出后多数字段会被清空 */
 export type AccountIdentityDto = {
   /** 真实账号名（豆包 `saman.last_user.name`）；登出后为空 */

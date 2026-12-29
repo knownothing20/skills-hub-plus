@@ -2,8 +2,9 @@
 
 use tauri::State;
 
-use crate::core::peer_sync::{reconcile_all, reconcile_skill, PeerStanding, ReconcileOutcome};
+use crate::core::peer_sync::{reconcile_skill, PeerStanding, ReconcileOutcome};
 use crate::core::skill_store::SkillStore;
+use crate::live_sync::FullSyncReport;
 
 /// 列出某个技能各副本相对基线的状态（只读，不写盘）
 #[tauri::command]
@@ -41,13 +42,11 @@ pub async fn reconcile_skill_now(
     .map_err(|e| e.to_string())
 }
 
-/// 对所有技能跑一次对等协调，返回 (采纳, 冲突, 无变化)
+/// 全库同步：交给后台事件线程执行，与自动同步共用稳定复核、失败重试和冲突提示，
+/// 跟进完复核后回报每类数量（已采纳 / 无变化 / 待复核 / 冲突 / 失败）。
 #[tauri::command]
-pub async fn reconcile_all_now(
-    store: State<'_, SkillStore>,
-) -> Result<(usize, usize, usize), String> {
-    let store = store.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || reconcile_all(&store))
+pub async fn reconcile_all_now(app: tauri::AppHandle) -> Result<FullSyncReport, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::live_sync::request_full_sync(&app))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
