@@ -4,9 +4,9 @@
 
 # Skills Hub Plus
 
-**v1.0.0** · 2026-11-05 · see [CHANGELOG](CHANGELOG.md)
+**v2.11.1** · 2026-12-30 · [Changelog](CHANGELOG.md) · [Usage statistics](#usage-statistics) · [Sync status](#sync-status)
 
-A cross-platform desktop app (Tauri + React) that keeps all your **Agent Skills in one central master library** and syncs them to every AI coding tool on your machine — *"install once, sync everywhere"*.
+Skills Hub Plus is a Tauri and React desktop app. Manage Skills in one library, choose which tools, bots and accounts receive copies, and check local records to see which Skills actually loaded.
 
 > **📍 Based on an open-source project** — This project derives from **[qufei1993/skills-hub](https://github.com/qufei1993/skills-hub)** (MIT, baseline `v0.9.1`, via [mcncarl/skills-hub](https://github.com/mcncarl/skills-hub)) and evolves independently as **Skills Hub Plus**. Full credit to the upstream author — see [Acknowledgments](#acknowledgments--license). Upstream is actively developed (v1.0.1 as of 2026-10); differences are documented in [What's different](#whats-different-from-upstream) and [Worth adopting](#upstream-features-worth-adopting).
 >
@@ -69,6 +69,16 @@ an older version is not spread.
 
 ## Screenshots
 
+**Usage · Last 30 days** (2.11.1 interface with sample data)
+
+![Thirty-day trend showing 154 successful loads and 60 separate read signals](docs/assets/usage-overview-en.jpg)
+
+The 154 successful loads exclude 60 file reads. Another 11 account requests lack a timestamp or outcome. See [Sources](#usage-statistics) for the breakdown.
+
+<details>
+<summary>Other views from earlier versions</summary>
+
+
 | My Skills (Master Library) | Tools Management (Doubao, Cursor...) | Settings & Preferences |
 |:---:|:---:|:---:|
 | ![My Skills card view](docs/assets/my-skills-card-view.png) | ![Tools management](docs/assets/tools-management.png) | ![Settings & Preferences](docs/assets/settings-app-preferences.png) |
@@ -83,6 +93,8 @@ an older version is not spread.
 > propagated to every tool. The time comes from the newest fingerprint change in
 > `skill_baseline_history`, not `skills.updated_at` (which is only written on install,
 > enable/disable and set-as-master, never on content edits).
+
+</details>
 
 ## What's different from upstream
 
@@ -106,7 +118,7 @@ Improvements this fork ships on top of the upstream `v0.9.1` baseline:
 | 14 | **The owner is only an origin record** | `source_ref` keeps the software a skill was first created in, which is what the crown badge shows. It no longer decides who wins — the baseline does — and the central copy is just one peer that doubles as the backup. |
 | 15 | **Copy-only sync (2.0.1)** | Symlinks are gone for good: `auto`, `link only` and per-tool modes were removed, leaving a single full-directory copy everywhere. A link would collapse N peer copies into one file and break "whoever edited it is newest", the version letters and the baseline comparison. |
 | 16 | **Honest content-change timestamps (2.0.11)** | The card timestamp and the "created / updated" icon read from `skill_baseline_history`, not `skills.updated_at`. The latter is written only by metadata operations (install, enable/disable, set-as-master) and **never moves when content is edited**, so using it renders real edits as install time. Skills with no history fall back to the real file mtime. |
-| 17 | **Self-declared skill versions (2.0.13)** | Cards and the detail view show the version a skill declares itself (`manifest.json` or `SKILL.md` frontmatter). Only 8 of 48 declare one; the rest render `v0`. Says far more than the A/B letters about *which* version a copy holds. |
+| 17 | **Declared Skill versions (2.0.13)** | Cards and details show the version from `manifest.json` or the `SKILL.md` header. Skills without a declared version display `v0`. |
 
 ## Upstream features worth adopting
 
@@ -130,7 +142,7 @@ From our [competitor research](docs/research-competitors-2026-10.md) (skills-man
 - **P0** ✅ — health badges + idle-skill detection; `skills.lock` export/import *(shipped 2026-10)*
 - **P1** — multi-device library sync (upstream v0.10); explore page on the skills.sh ecosystem
 - **P2** — operation history with undo; batch updates & filters (upstream v1.0)
-- **P3** — in-app recycle bin; usage insights (full version)
+- **P3** — in-app recycle bin
 
 ## Features
 
@@ -142,7 +154,7 @@ From our [competitor research](docs/research-competitors-2026-10.md) (skills-man
 
 ## Managing bots and accounts
 
-Open **Bot Management** or **Multi-account Management** from the library. Orca bots and Doubao Work profiles are discovered automatically. For another app, register the app name, a bot or account name and its existing, dedicated local Skills folder. Discovery only binds locations that already contain a Skill. It never installs a newly discovered Skill in an empty location.
+Open **Bots** or **Accounts** from the library. Orca bots and Doubao Work profiles are discovered automatically. For another app, register the app name, a bot or account name and its existing, dedicated local Skills folder. Discovery only binds locations that already contain a Skill. It never installs a newly discovered Skill in an empty location.
 
 - Native Bot folders participate in peer sync. Existing legacy references keep their original policy. Each bot can follow the cross-app shared list, opt out of individual entries or receive separate assignments.
 - Accounts receive independent copies through peer sync. A manual registration identifies a directory, not a login. Never reuse one folder for multiple identities.
@@ -150,13 +162,25 @@ Open **Bot Management** or **Multi-account Management** from the library. Orca b
 
 The background service scans enabled tools, bots and accounts on startup, when discovery paths change and during periodic audits. Two stable observations are required. Identical public files under the same name share one library record. An existing record must also match its sync baseline. If a name is new and copies disagree, all copies stay local. With an established library version, only matching copies can join. Ignored sources, ambiguous ownership, unverified accounts and explicit withdrawals are respected. Private data stays in its original directory.
 
+**My Skills** lists managed Skills. To find unmanaged copies, open **Add Skills → Local Discovery**. A source icon on a managed Skill flags local copies with the same name.
+
+## Sync status
+
+The dashboard and health bar both count native bot copies, including Skills assigned only to bots. The synced count includes each Skill with at least one healthy target. The broken count tracks individual targets. A Skill with one healthy copy and one broken copy contributes one to each count.
+
+To check which version a bot loaded, filter **Usage** by bot and select the Skill. Sync status describes installed copies. Only an event with version metadata can confirm the recorded version.
+
 ## Usage statistics
 
-Open **Usage** under Management to read recent local records. Choose a time range, filter by app, Bot or account, and select a Skill to inspect its history. **Sources** shows coverage and separate account-level read requests without timestamps. Refresh reads another bounded batch. The three usage sorts in **My Skills** also request a recent snapshot.
+Open **Usage** under **Manage** to read recent local records. Choose a time range, filter by app, Bot or account, and select a Skill to inspect its history. **Sources** shows coverage and account requests that lack a reliable timestamp or outcome. Refresh reads another bounded batch. The three usage sorts in **My Skills** also request a recent snapshot.
 
 - Orca and OpenCode provide structured Skill tool events. A successful load says nothing about the eventual task result. Versions come from explicit entry metadata. Comparing past loads to today's version can surface legitimate historical differences.
 - Successful explicit file reads in Codex, Orca and OpenCode are shown separately. Explicitly marked test events stay out of usage rankings. Unmarked tests may still be present. Doubao and Doubao Work profile requests lacking a verified outcome and time stay outside all dated totals.
 - All time covers the local records indexed so far. Each journal source retains up to 12,000 recent events. Missing or inaccessible records leave usage unknown. No Skill is disabled, distributed or deleted based on these counts.
+
+![Sources groups loads and reads by app and bot and shows how far each journal was scanned, using sample data](docs/assets/usage-sources-en.jpg)
+
+**If the count looks low**, compare **Scanned back to** with **Earliest record**. In the example, the Orca scan reached November 30 and its first matching event was on December 1. Check coverage before retiring a rarely used Skill.
 
 After first use, a low-priority worker fills the last 30 days of available journal history in small batches. It resumes from local cursors on startup and stops at the time boundary, the first available row or the retention limit. History follows journal insertion order, so imported or out-of-order records can fall outside the scan. The Sources tab distinguishes the scan boundary from the oldest matching Skill event. Profile logs use separate file and byte limits. Refresh can request older journal batches.
 

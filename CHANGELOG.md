@@ -3,6 +3,20 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+
+## [2.11.1] - 2026-12-30
+
+- The dashboard, health bar and Skill details now count native bot copies consistently. A Skill assigned only to a bot with a healthy copy no longer appears as unsynced. Broken targets remain visible.
+- Usage recognizes more local records across apps, bots and accounts. Successful loads, failed loads, file reads and marked tests are counted separately. Account requests without a reliable time or outcome appear in Sources outside dated totals.
+- After first use, background indexing resumes in small batches and looks back up to 30 days within the available journal history and retention limits. Sources shows both the scan boundary and the earliest matching event.
+
+## [2.11.0] - 2026-12-30
+
+- Added a Usage page with time, app, bot and account filters, trends, rankings and per-Skill history. My Skills can sort by recent loads and frequency.
+- Added a separate local SQLite cache for event metadata and indexing progress. Statistics reuse existing records without starting sessions or calling models.
+
+## Earlier changes through 2.10.2
+
 ### 托管列表与本地发现（2.10.2）
 - 我的 Skills、软件筛选计数和分配列表仅列出已托管项。未托管项移至「添加 Skills → 本地发现」，支持在本机按来源和名称搜索。
 - 同名本地副本在托管卡片的来源图标上提示，可查看版本、所属软件及路径。保留原有只读保护、自动托管条件和分配规则。
