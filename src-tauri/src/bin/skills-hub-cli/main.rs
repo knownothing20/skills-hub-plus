@@ -16,6 +16,7 @@ use app_lib::core::peer_sync::{
 };
 use app_lib::core::skill_store::SkillStore;
 
+mod manifest;
 mod output;
 mod paths;
 mod resolve;
@@ -45,6 +46,7 @@ fn usage() -> &'static str {
   skills-hub-cli bot-configure           从标准输入读取带 revision 的单次 Bot 配置 JSON
   skills-hub-cli bot-sync                按当前分配核对和补齐 Bot 副本
   skills-hub-cli bot-status              只读列出各软件的 Bot、共享设置与分配状态（JSON）
+  skills-hub-cli bot-runtime-manifest --app Orca --bot <key>  只读导出原生副本预期清单（非运行回执）
   skills-hub-cli orca-status             bot-status 的兼容别名
   skills-hub-cli pull  [技能名...]       把最新的一份铺到所有位置，母库也在其中
   skills-hub-cli push  [技能名...]       把母库内容推给内容不一致的副本
@@ -66,6 +68,12 @@ fn usage() -> &'static str {
 }
 
 fn run(args: &[String]) -> anyhow::Result<ExitCode> {
+    // The manifest protocol cannot inherit the generic --help success path
+    // or silently discard repeated selectors/overrides.
+    if manifest::is_command(args) {
+        return manifest::emit(args)
+            .map_err(|_| anyhow::anyhow!("BOT_RUNTIME_MANIFEST_UNAVAILABLE"));
+    }
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         println!("{}", usage());
         return Ok(ExitCode::SUCCESS);

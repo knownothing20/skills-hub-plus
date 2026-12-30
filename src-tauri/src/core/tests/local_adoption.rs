@@ -10,7 +10,7 @@ fn fixture() -> Result<(tempfile::TempDir, SkillStore, PathBuf, LocalSkill)> {
     fs::create_dir(&central)?;
     store.set_setting("central_repo_path", central.to_str().unwrap())?;
     let bot = home.join(".orca/bots/bot");
-    let path = bot.join(".opencode/skills/example");
+    let path = bot.join("skills/example");
     fs::create_dir_all(path.join("local"))?;
     fs::write(
         bot.join("bot.json"),
@@ -80,7 +80,10 @@ fn only_the_original_bot_is_bound_and_edits_flow_both_ways() -> Result<()> {
     assert_eq!(fs::read_to_string(peer.join("shared"))?, "from library");
     assert_eq!(fs::read_to_string(peer.join("local/settings"))?, "private");
     assert_eq!(fs::read_to_string(peer.join(".env"))?, "private");
-    assert!(!tmp.path().join(".orca/bots/bot/skills/example").exists());
+    assert!(!tmp
+        .path()
+        .join(".orca/bots/bot/.opencode/skills/example")
+        .exists());
     store.delete_skill(&skill.id)?;
     assert!(store
         .get_setting(&format!("local_adopted:{}", skill.id))?
@@ -245,7 +248,15 @@ fn replaced_bot_name_collision_and_ignored_sources_cancel_confirmation() -> Resu
     )?;
     assert_eq!(observe(&mut scan, 1)?, 0);
     assert!(scan.waiting());
-    let duplicate = home.join(".orca/bots/bot/skills/example");
+    // Another real Bot is still an independent origin. A differing
+    // payload must not be silently merged into the first assignment.
+    let second = home.join(".orca/bots/bot-2");
+    fs::create_dir_all(&second)?;
+    fs::write(
+        second.join("bot.json"),
+        r#"{"id":"two","name":"Sample","agent":"codex"}"#,
+    )?;
+    let duplicate = second.join("skills/example");
     fs::create_dir_all(&duplicate)?;
     fs::copy(source.path.join("SKILL.md"), duplicate.join("SKILL.md"))?;
     assert_eq!(observe(&mut scan, 2)?, 0);
@@ -261,6 +272,59 @@ fn replaced_bot_name_collision_and_ignored_sources_cancel_confirmation() -> Resu
         fs::read_to_string(source.path.join(".skillignore"))?,
         "# original\nnotes/"
     );
+    Ok(())
+}
+
+#[test]
+fn only_native_directory_can_seed_a_bot_assignment() -> Result<()> {
+    let (tmp, store, central, mut source) = fixture()?;
+    let home = tmp.path();
+    let bot = home.join(".orca/bots/bot");
+    let native = source.path.clone();
+    let extra = bot.join(".opencode/skills/example");
+    fs::create_dir_all(extra.parent().unwrap())?;
+    fs::rename(&native, &extra)?;
+    source.path = extra.clone();
+    let mut scan = OriginScan::default();
+    let now = Instant::now();
+    let mut observe = |step| scan.observe_at(&store, home, &central, now + DELAY * step, DELAY);
+    assert_eq!(observe(0)?, 0);
+    assert_eq!(observe(1)?, 0);
+    assert!(store.list_skills()?.is_empty());
+    assert!(!native.exists());
+    // Simulate a stale selection predating the inventory filter.
+    let error = adopt_resolved(
+        &peer_sync::lock_peer_sync(&store)?,
+        &store,
+        &central,
+        &source,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("ORCA_NATIVE_ROOT_REQUIRED"));
+
+    fs::create_dir_all(&native)?;
+    fs::copy(extra.join("SKILL.md"), native.join("SKILL.md"))?;
+    fs::write(native.join("shared"), "native")?;
+    assert_eq!(observe(2)?, 0);
+    fs::write(
+        bot.join("bot.json"),
+        r#"{"id":"one","name":"Sample","agent":"opencode2","model":"model-b"}"#,
+    )?;
+    assert_eq!(observe(3)?, 1);
+    let targets = store.list_skill_targets_by_tool(bot_sync::TOOL)?;
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].instance, source.key);
+    assert_eq!(Path::new(&targets[0].target_path), native);
+    assert_eq!(
+        fs::read_to_string(central.join("example/shared"))?,
+        "native"
+    );
+    assert_eq!(fs::read_to_string(extra.join("shared"))?, "first");
+    assert_eq!(
+        fs::read_to_string(extra.join(".skillignore"))?,
+        "# original\nnotes/"
+    );
+    assert_eq!(fs::read_to_string(extra.join("local/settings"))?, "private");
     Ok(())
 }
 
@@ -443,7 +507,9 @@ fn conflicting_payloads_are_never_merged_even_with_identical_headers() -> Result
     let bot = peers.iter().find(|t| t.tool == bot_sync::TOOL).unwrap();
     bot_sync::verify_target(&store, bot)?;
     assert_eq!(Path::new(&bot.target_path), source.path);
-    assert!(!home.join(".orca/bots/bot/skills/example").exists());
+    assert!(!home
+        .join(".orca/bots/bot/.opencode/skills/example")
+        .exists());
     Ok(())
 }
 

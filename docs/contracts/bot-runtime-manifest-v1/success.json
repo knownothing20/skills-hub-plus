@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "app": "Orca",
+  "botKey": "a9d509d860262bb1321a94c7ef56f58e403524b81238435d6e878900f0eb2611",
+  "botId": "fixture-saffron-42",
+  "folder": "bot",
+  "engine": "opencode2",
+  "revision": "1",
+  "skills": [
+    {
+      "name": "demo",
+      "version": "4.2.0",
+      "relativePath": "skills/demo/SKILL.md",
+      "sha256": "f48851ec22b514f8a2b10e03de1e8bc74e399844885febf741e174658731f1e9"
+    }
+  ]
+}

@@ -5,6 +5,8 @@ pub(crate) use native::{removable, PRIVATE};
 pub use native::{verify_target, TOOL};
 #[path = "orca.rs"]
 mod orca;
+#[path = "bot_runtime.rs"]
+mod runtime;
 use super::managed_folders::{self, Folder, Kind};
 use super::{
     central_repo,
@@ -16,6 +18,7 @@ use super::{
 use anyhow::{ensure, Context, Result};
 pub(crate) use orca::bot_folder;
 pub(super) use orca::watch_bot_roots;
+pub use runtime::{runtime_manifest, RuntimeManifest};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -250,7 +253,12 @@ pub(super) fn adoption_policy(
         ensure!(folder.root == root, "Folder changed");
         folder.check()?;
     } else {
-        orca::verify_root(root, key, &policy)?;
+        // Existing engine-specific receipts remain verifiable by verify_target.
+        // New assignments must work under any Orca engine.
+        ensure!(
+            !orca::verify_root(root, key, &policy)?,
+            "ORCA_NATIVE_ROOT_REQUIRED"
+        );
     }
     policy.native.insert(key.to_owned());
     policy

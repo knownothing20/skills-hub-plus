@@ -69,6 +69,15 @@ pub fn verify_target(store: &SkillStore, t: &SkillTargetRecord) -> Result<()> {
 }
 
 fn same_baseline(store: &SkillStore, id: &str, dir: &Path) -> Result<bool> {
+    let baseline = filtered_baseline(store, id, dir)?;
+    Ok(baseline.contains_key("SKILL.md")
+        && baseline.len() <= peer_sync::MAX_FILES_PER_SKILL
+        && peer_sync::checked_snapshot(dir)? == baseline)
+}
+
+type Snapshot = Map<String, (String, i64)>;
+
+pub(super) fn filtered_baseline(store: &SkillStore, id: &str, dir: &Path) -> Result<Snapshot> {
     let rules = content_hash::load_ignore_patterns(dir);
     let mut baseline = Map::new();
     for (rel, hash, size) in store.get_skill_baseline(id)? {
@@ -77,9 +86,7 @@ fn same_baseline(store: &SkillStore, id: &str, dir: &Path) -> Result<bool> {
             baseline.insert(rel, (hash, size));
         }
     }
-    Ok(baseline.contains_key("SKILL.md")
-        && baseline.len() <= peer_sync::MAX_FILES_PER_SKILL
-        && peer_sync::checked_snapshot(dir)? == baseline)
+    Ok(baseline)
 }
 
 fn install(
