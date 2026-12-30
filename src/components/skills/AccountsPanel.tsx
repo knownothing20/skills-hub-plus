@@ -47,7 +47,6 @@ export default function AccountsPanel({ onQuick, skills, initialSearch, initialT
   const changes = Object.entries(draft)
   const removals = changes.filter(([,v]) => !v.assign)
   const dirty = changes.length > 0
-  const local = row?.skills.filter(name => !skills.some(s => s.name.toLowerCase() === name.toLowerCase())) ?? []
   const managed = row ? skills.filter(s => accountState(s,row).assigned).length : 0
   const visible = skills.filter(s => s.name.toLowerCase().includes(query.trim().toLowerCase()))
   const reset = () => { setDraft({}); setConfirm(false) }
@@ -117,12 +116,8 @@ export default function AccountsPanel({ onQuick, skills, initialSearch, initialT
           <div className="orca-toolbar">
             <input type="search" aria-label={t('bots.search')} placeholder={t('bots.search')}
               value={query} onChange={e => setQuery(e.target.value)}/>
-            <span>{t('accounts.counts',{ managed, local: row.skills.length - managed })}</span>
+            <span>{t('accounts.counts',{ managed })}</span>
           </div>
-          {local.length > 0 && <details className="account-local">
-            <summary>{t('accounts.local')} · {local.length}</summary>
-            <p>{local.join(' · ')}</p>
-          </details>}
           {!available(row) && <p className="orca-warning">{t('accounts.paused')}</p>}
           <div className="orca-list">
             {visible.map(skill => {

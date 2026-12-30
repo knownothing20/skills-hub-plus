@@ -18,16 +18,15 @@ export function localForGroup(items: LocalSkill[], group: Group | undefined, que
   }))
 }
 
-export function filterLocal(items: LocalSkill[], filters: {
-  searchQuery: string
-  scopeFilter: 'all' | 'global' | 'project'
-  toolFilter: string
-  selectedTagIds: number[]
-  includeUntagged: boolean
-  onlyProblemFilter?: Set<string> | null
-}) {
-  if (filters.scopeFilter === 'project' || filters.onlyProblemFilter ||
-    (filters.selectedTagIds.length && !filters.includeUntagged)) return []
-  return items.filter(skill => (filters.toolFilter === 'all' || skill.tool === filters.toolFilter) &&
-    matchesLocal(skill, filters.searchQuery))
+// The inventory reports unregistered paths, never additional managed rows.
+export function indexConflicts(items: LocalSkill[]) {
+  const index = new Map<string, LocalSkill[]>()
+  for (const item of items) {
+    if (!item.conflict) continue
+    const key = item.name.toLowerCase()
+    const group = index.get(key) ?? []
+    group.push(item)
+    index.set(key, group)
+  }
+  return index
 }

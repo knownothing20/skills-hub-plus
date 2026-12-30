@@ -1,6 +1,7 @@
 import { memo, useContext, useState, type MouseEventHandler } from 'react'
 import { QuickContext } from '../../hooks/useQuickTargets'
-import { AppAssignments } from './QuickAssignments'
+import { localForGroup } from './localRules'
+import { AppAssignments, ConflictIcon } from './QuickAssignments'
 import { RefreshCw, Tag, Trash2, Box, ShieldOff, Crown, Share2, AlertTriangle, FilePlus2, Pencil } from 'lucide-react'
 import { openFolder } from '../../hooks/useTauriInvoke'
 import type { TFunction } from 'i18next'
@@ -11,6 +12,7 @@ import { isSkillUpdateable } from './skillUpdateability'
 import { updateGoesThroughBaseline } from '../../hooks/useSkillLifecycle'
 import { resolveDisplayTime, resolveTimestampKind } from '../../hooks/skillTimestamp'
 import type {
+  LocalSkill,
   ManagedSkill,
   SharedSkillDirDto,
   SkillHealthDto,
@@ -27,6 +29,7 @@ type GithubInfo = { label: string; href: string }
 
 type SkillCardProps = {
   skill: ManagedSkill
+  conflicts?: LocalSkill[]
   installedTools: ToolOption[]
   loading: boolean
   bulkMode: boolean
@@ -67,6 +70,7 @@ type SkillCardProps = {
 
 const SkillCard = ({
   skill,
+  conflicts = [],
   installedTools,
   loading,
   bulkMode,
@@ -378,6 +382,15 @@ const SkillCard = ({
             const externalTools = installedTools.filter(tool => tool.id !== 'agents' &&
               (scope === 'global' || tool.supports_project_scope !== false))
             const extraGroups = groups.filter(g => !externalTools.some(tool => tool.id === g.tool))
+            const local = scope === 'global' && !bulkMode ? conflicts : []
+            const grouped = new Map(groups.map(group => [group, localForGroup(local, group, '')]))
+            const byTool = new Map<string, LocalSkill[]>()
+            for (const item of local) {
+              if (groups.some(group => grouped.get(group)?.includes(item))) continue
+              const entries = byTool.get(item.tool) ?? []
+              entries.push(item)
+              byTool.set(item.tool, entries)
+            }
             const ownerToolLabel = ownerToolId
               ? (externalTools.find((tool) => tool.id === ownerToolId)?.label ??
                 ownerToolId)
@@ -386,9 +399,15 @@ const SkillCard = ({
             return (
               <>
                 <div className="skill-tool-avatars">
-                  {extraGroups.map(group => <AppAssignments key={group.id} skill={skill} group={group}/>)}
+                  {extraGroups.map(group => <AppAssignments key={group.id} skill={skill} group={group} conflicts={grouped.get(group)}/>)}
+                  {Array.from(byTool, ([tool, items]) => externalTools.some(t => t.id === tool) ? null :
+                    <ConflictIcon key={'local-' + tool} skill={skill} items={items} toolKey={tool}/>)}
                   {externalTools.map((tool) => {
                     const group = groups.find(g => g.tool === tool.id)
+                    const alerts = byTool.get(tool.id) ?? []
+                    if (alerts.length && !group) {
+                      return <ConflictIcon key={tool.id} skill={skill} items={alerts} toolKey={tool.id} avatar={tool.avatar}/>
+                    }
                     const syncState = getToolSyncState(skill, tool.id, scope)
                     const synced = syncState === 'synced'
                     const sharedOnly =
@@ -499,7 +518,7 @@ const SkillCard = ({
                   )}
               </>
               if (group) {
-                return <AppAssignments key={tool.id} skill={skill} group={group} onContextMenu={openToolMenu}>
+                return <AppAssignments key={tool.id} skill={skill} group={group} conflicts={[...(grouped.get(group) ?? []), ...alerts]} onContextMenu={openToolMenu}>
                   {decorations}
                 </AppAssignments>
               }

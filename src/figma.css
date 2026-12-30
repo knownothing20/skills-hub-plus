@@ -2695,8 +2695,6 @@
 .assignment-header > div { flex: 1 1 200px; }
 .assignment-header h3, .assignment-detail h3 { font-size: 16px; font-weight: 600; margin: 0; }
 .assignment-header p { margin: 5px 0 0; font-size: 13px; color: var(--text-secondary); }
-.account-local { font-size: 12px; margin: 0 0 12px; color: var(--text-secondary); }
-.account-local summary { cursor: pointer; }
 .assignment-header strong { font-size: 13px; }
 .assignment-page .orca-editor { padding: 0; }
 .assignment-grid { display: grid; grid-template-columns: minmax(190px, 24%) minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -2847,11 +2845,25 @@
 .quick-choice > small { max-width: 40%; }
 .skills-table .skill-tool-avatars { flex-wrap: wrap; row-gap: 5px; }
 .skills-table.list-view { container-type: inline-size; }
-.inventory-count {
-  margin: 0 0 8px;
-  font-size: 13px;
-  color: var(--text-secondary);
+.skill-tool-avatars button.has-local-conflict {
+  border-color: var(--status-warning);
+  background: var(--warning-soft-bg);
+  opacity: 1;
+  filter: none;
 }
+.skill-tool-avatars .inventory-warning {
+  position: absolute; bottom: -4px; left: -4px; z-index: 2;
+  color: var(--status-warning); background: var(--bg-panel); border-radius: 50%;
+  stroke-width: 3;
+}
+.inventory-details { font-size: 13px; padding: 8px 0; }
+.inventory-details strong { color: var(--status-warning); }
+.inventory-details p { margin: 6px 0; }
+.inventory-details code { color: var(--text-secondary); font-size: 12px; }
+.explore-tabs { overflow-x: auto; flex-shrink: 0; }
+.explore-tabs button { white-space: nowrap; }
+.local-discovery { container-type: inline-size; }
+.local-discovery .discovered-banner { margin-bottom: 12px; }
 .bot-scroll {
   min-width: 0; min-height: 160px; overflow: auto; padding: 2px 3px 12px; flex: 1;
 }
@@ -2954,20 +2966,6 @@
 .cards-view .local-skill .skill-meta-group { grid-area: meta; }
 .cards-view .local-skill .local-origin { grid-area: time; }
 .cards-view .local-skill .local-action { grid-area: actions; }
-.quick-local, .orca-list:has(.local-skill) { container-type: inline-size; }
-.quick-local {
-  max-height: min(35vh, 240px); overflow-y: auto; border-bottom: 1px solid var(--border-subtle);
-}
-.quick-scroll .local-skill, .orca-list .local-skill {
-  border: 0; border-bottom: 1px solid var(--border-subtle); border-radius: 0;
-}
-.orca-list .skill-card.local-skill {
-  display: grid; min-height: 54px; grid-template-columns: minmax(0, 1fr) 24px auto; gap: 6px; padding: 8px;
-  grid-template-areas: 'identity origin actions' 'time time time'; align-items: center;
-}
-.orca-list .local-skill .skill-meta-group { display: none; }
-.orca-list .local-skill .local-origin { grid-area: time; }
-.orca-list .local-skill .local-action { grid-area: actions; }
 @container (max-width: 935px) {
   .list-view .skill-card {
     grid-template-columns: minmax(120px, 1fr) 126px 46px 70px 42px 110px 16px;

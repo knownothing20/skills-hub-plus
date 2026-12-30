@@ -6,8 +6,6 @@ import { invokeTauri } from '../../hooks/useTauriInvoke'
 import type { BotOverview, BotRules } from './types'
 import { assigned, modeFor, setMode, type Mode } from './botRules'
 import type { LocalInventory } from '../../hooks/useLocalInventory'
-import { InventoryStatus, LocalSkillRow } from './QuickAssignments'
-import { matchesLocal } from './localRules'
 
 const emptyRules: BotRules = { follow: false, include: [], exclude: [] }
 
@@ -32,8 +30,6 @@ export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSele
   const dirty = JSON.stringify(rules) !== JSON.stringify(saved)
   const filter = query.trim().toLowerCase()
   const visible = data.skills.filter(s => s.name.toLowerCase().includes(filter))
-  const local = inventory.items.filter(s => s.kind === 'bot' && bot && s.key === bot.key &&
-    s.tool === bot.provider && matchesLocal(s, query))
   const issues = data.bots.reduce((n, b) => n + Object.values(b.states).filter(s => s !== 'synced').length, 0)
   const affected = data.bots.filter(b => (!bot || b.key === key) && data.skills.some(s =>
     assigned(b.rules, data.shared, s.id) !== assigned(bot ? rules : b.rules, bot ? data.shared : rules.include, s.id)
@@ -99,7 +95,6 @@ export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSele
     {bot ? <>
       <label className="orca-follow"><input type="checkbox" checked={rules.follow}
         onChange={e => setDraft({ ...rules, follow: e.target.checked })} />{t('bots.follow')}</label>
-      <InventoryStatus inventory={inventory}/>
       {Object.entries(bot.states).filter(([id]) => !current(id)).map(([id,state]) =>
         <p className="orca-warning" key={id}>{id} · {t('bots.' + state)}</p>)}
     </> : <>
@@ -112,8 +107,6 @@ export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSele
       </label>)}
     </>}
     <div className="orca-list">
-      {local.map(skill => <LocalSkillRow key={skill.path} skill={skill} inventory={inventory}
-        disabled={dirty || busy} onAdopted={() => submit('bot_overview')}/>)}
       {visible.map(skill => {
         const { id, name } = skill
         const ready = bot ? (bot.native || bot.manual ? skill.folder_ready : skill.ready) : skill.ready || skill.folder_ready
@@ -136,7 +129,7 @@ export function BotEditor({ onQuick, data, t, busy, submit, selectedKey, setSele
             onChange={e => setDraft(setMode(rules, id, e.target.checked ? 'include' : 'inherit'))} />}
         </div>
       })}
-      {!visible.length && !local.length && <p>{t('bots.noMatch')}</p>}
+      {!visible.length && <p>{t('bots.noMatch')}</p>}
     </div>
     <div className="orca-footer">
       <span>{dirty ? t('bots.preview', { count: affected }) : t(bot?.native === false ? 'bots.legacy' : 'bots.note')}</span>

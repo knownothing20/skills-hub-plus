@@ -1,18 +1,15 @@
-import { memo } from 'react'
-import { MessageCircle, SlidersHorizontal } from 'lucide-react'
+import { memo, useMemo } from 'react'
 import type { TFunction } from 'i18next'
 import type {
   ManagedSkill,
-  OnboardingPlan,
+  LocalSkill,
   SharedSkillDirDto,
   SkillHealthDto,
   StaleCopyStatusDto,
   ToolOption,
 } from './types'
 import SkillCard from './SkillCard'
-import { InventoryStatus, LocalSkillRow } from './QuickAssignments'
-import type { LocalInventory } from '../../hooks/useLocalInventory'
-import type { LocalSkill } from './types'
+import { indexConflicts } from './localRules'
 
 type GithubInfo = {
   label: string
@@ -25,12 +22,8 @@ type SkillsListProps = {
   /** 母库落后的技能名 */
   staleMirrorNames?: Set<string>
   onRefreshMirror?: (skillId: string) => void
-  plan: OnboardingPlan | null
   visibleSkills: ManagedSkill[]
-  inventory: LocalInventory
-  visibleLocal: LocalSkill[]
-  sortBy: 'name' | 'updated'
-  problemSkillNames: Set<string>
+  localItems: LocalSkill[]
   installedTools: ToolOption[]
   loading: boolean
   bulkMode: boolean
@@ -39,8 +32,6 @@ type SkillsListProps = {
   getGithubInfo: (url: string | null | undefined) => GithubInfo | null
   getSkillSourceLabel: (skill: ManagedSkill) => string
   formatRelative: (ms: number | null | undefined) => string
-  onReviewImport: () => void
-  onOpenScanSettings: () => void
   onUpdateSkill: (skill: ManagedSkill) => void
   onDeleteSkill: (skillId: string) => void
   onIgnoreSkill?: (skillId: string) => void
@@ -66,12 +57,8 @@ type SkillsListProps = {
 }
 
 const SkillsList = ({
-  plan,
   visibleSkills,
-  inventory,
-  visibleLocal,
-  sortBy,
-  problemSkillNames,
+  localItems,
   installedTools,
   loading,
   bulkMode,
@@ -80,8 +67,6 @@ const SkillsList = ({
   getGithubInfo,
   getSkillSourceLabel,
   formatRelative,
-  onReviewImport,
-  onOpenScanSettings,
   onUpdateSkill,
   onDeleteSkill,
   onIgnoreSkill,
@@ -108,14 +93,7 @@ const SkillsList = ({
   t,
 }: SkillsListProps) => {
   const selectedSkillSet = new Set(selectedSkillIds)
-  const rows = [...visibleSkills, ...visibleLocal]
-  if (sortBy === 'name') {
-    rows.sort((a, b) => {
-      const aProblem = 'id' in a && problemSkillNames.has(a.name)
-      const bProblem = 'id' in b && problemSkillNames.has(b.name)
-      return Number(bProblem) - Number(aProblem) || a.name.localeCompare(b.name)
-    })
-  }
+  const conflicts = useMemo(() => indexConflicts(localItems), [localItems])
 
   return (
     <div
@@ -131,55 +109,15 @@ const SkillsList = ({
         if (list.scrollTop !== previousScrollTop) event.preventDefault()
       }}
     >
-      {plan && plan.groups && plan.groups.length > 0 ? (
-        <div className="discovered-banner">
-          <div className="banner-left">
-            <div className="banner-icon">
-              <MessageCircle size={18} />
-            </div>
-            <div className="banner-content">
-              <div className="banner-title">{t('discoveredTitle')}</div>
-              <div className="banner-subtitle">
-                {t('discoveredCount', { count: plan.groups.length })}{' '}
-                {plan.groups.slice(0, 5).map((g) => g.name).join(' · ')}
-                {plan.groups.length > 5 ? ' …' : ''}
-              </div>
-            </div>
-          </div>
-          <div className="discovered-banner-actions">
-            <button
-              className="btn btn-secondary"
-              type="button"
-              onClick={onOpenScanSettings}
-              disabled={loading}
-            >
-              <SlidersHorizontal size={15} />
-              {t('discoveryScan.action')}
-            </button>
-            <button
-              className="btn btn-warning"
-              type="button"
-              onClick={onReviewImport}
-              disabled={loading}
-            >
-              {t('reviewImport')}
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      <InventoryStatus inventory={inventory}/>
-      {visibleLocal.length > 0 && <p className="inventory-count">
-        {t('inventory.counts', { managed: visibleSkills.length, local: visibleLocal.length })}
-      </p>}
-      {visibleSkills.length === 0 && visibleLocal.length === 0 && !inventory.reading && !inventory.error ? (
+      {visibleSkills.length === 0 ? (
         <div className="empty">{t('skillsEmpty')}</div>
       ) : (
         <div className={`skills-table ${viewMode}-view`}>
-          {rows.map((skill) => 'id' in skill ? (
+          {visibleSkills.map((skill) => (
             <SkillCard
               key={skill.id}
               skill={skill}
+              conflicts={conflicts.get(skill.name.toLowerCase())}
               installedTools={installedTools}
               health={skillHealthByName?.[skill.name]}
               sharedDirs={sharedDirs}
@@ -212,7 +150,7 @@ const SkillsList = ({
               getSkillProjects={getSkillProjects}
               t={t}
             />
-          ) : <LocalSkillRow key={skill.path} skill={skill} inventory={inventory} disabled={loading || bulkMode}/>)}
+          ))}
         </div>
       )}
     </div>

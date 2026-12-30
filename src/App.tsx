@@ -8,7 +8,6 @@ import {
 import { AssignmentBoard } from './components/skills/QuickAssignments'
 import { QuickContext, useQuickTargets } from './hooks/useQuickTargets'
 import { useLocalInventory } from './hooks/useLocalInventory'
-import { filterLocal } from './components/skills/localRules'
 import BotPanel from './components/skills/BotPanel'
 import AccountsPanel from './components/skills/AccountsPanel'
 import { accountRows } from './components/skills/accountRules'
@@ -826,10 +825,6 @@ function App() {
     ],
   )
 
-  const visibleLocal = useMemo(() => filterLocal(inventory.items, {
-    searchQuery, scopeFilter, toolFilter, selectedTagIds, includeUntagged, onlyProblemFilter,
-  }), [inventory.items, searchQuery, scopeFilter, toolFilter, selectedTagIds, includeUntagged, onlyProblemFilter])
-
   const toolOptionsWithCounts = useMemo(() => {
     const options = installedTools.map((tool) => {
       const count = managedSkills.filter(
@@ -842,20 +837,15 @@ function App() {
         count,
       }
     })
-    for (const skill of inventory.items) {
-      const option = options.find(tool => tool.id === skill.tool)
-      if (option) option.count++
-      else options.push({ id: skill.tool, label: skill.app, avatar: undefined, count: 1 })
-    }
     return options
-  }, [installedTools, managedSkills, getSkillScope, inventory.items])
+  }, [installedTools, managedSkills, getSkillScope])
 
   useEffect(() => {
-    if (toolFilter !== 'all' && !inventory.reading && !inventory.error &&
+    if (toolFilter !== 'all' && !loading &&
       !toolOptionsWithCounts.some(tool => tool.id === toolFilter && tool.count > 0)) {
       setToolFilter('all')
     }
-  }, [toolFilter, toolOptionsWithCounts, inventory.reading, inventory.error, setToolFilter])
+  }, [toolFilter, toolOptionsWithCounts, loading, setToolFilter])
 
   const {
     bulkMode,
@@ -1431,7 +1421,7 @@ function App() {
               selectedTagIds={selectedTagIds}
               includeUntagged={includeUntagged}
               untaggedCount={untaggedCount}
-              totalCount={visibleSkills.length + visibleLocal.length}
+              totalCount={visibleSkills.length}
               bulkMode={bulkMode}
               bulkSelectedCount={bulkSelectedIds.length}
               viewMode={skillViewMode}
@@ -1452,12 +1442,8 @@ function App() {
               peerVersionLabels={peerVersionLabels}
               staleMirrorNames={staleMirrorNames}
               onRefreshMirror={handleRefreshMirror}
-              plan={candidates ?? plan}
               visibleSkills={visibleSkills}
-              visibleLocal={visibleLocal}
-              inventory={inventory}
-              sortBy={sortBy}
-              problemSkillNames={problemSkillNames}
+              localItems={inventory.items}
               installedTools={installedTools}
               loading={loading}
               bulkMode={bulkMode}
@@ -1466,8 +1452,6 @@ function App() {
               getGithubInfo={getGithubInfo}
               getSkillSourceLabel={getSkillSourceLabel}
               formatRelative={formatRelative}
-              onReviewImport={handleReviewImport}
-              onOpenScanSettings={handleOpenDiscoveryScanSettings}
               onUpdateSkill={handleUpdateSkill}
               onDeleteSkill={handleDeletePrompt}
               onIgnoreSkill={handleIgnorePrompt}
@@ -1679,6 +1663,10 @@ function App() {
           />
         ) : (
           <ExplorePage
+            inventory={inventory}
+            plan={candidates ?? plan}
+            onReviewImport={handleReviewImport}
+            onOpenScanSettings={handleOpenDiscoveryScanSettings}
             featuredSkills={featuredSkills}
             featuredLoading={featuredLoading}
             exploreFilter={exploreFilter}

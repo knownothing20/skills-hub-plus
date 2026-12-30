@@ -304,7 +304,13 @@ export default {
   skillsEmpty: '没有符合条件的 Skills。',
   inventory: {
     readOnly: '只读',
-    counts: '已托管 {{managed}} · 本地独有 {{local}}',
+    discover: '本地发现',
+    search: '搜索 Skill、软件、Bot 或账号',
+    hint: '这里列出尚未托管的 Skill。共享目录和同名冲突仅供查看。',
+    empty: '没有发现未托管的 Skill',
+    sameName: '同名本地副本',
+    managedVersion: '托管版本',
+    protected: '这些本地副本尚未加入同步。已保留原文件，可在「添加 Skills → 本地发现」查看。',
     local: '本地独有',
     bot: 'Bot',
     account: '账号',
@@ -474,7 +480,7 @@ export default {
     offline: '有 {{count}} 个异常目录或未匹配配置，请在详细管理中核对。',
   },
   accounts: {
-    counts: '已托管 {{managed}} · 本地保留 {{local}}',
+    counts: '已托管 {{managed}}',
     title: '多账号管理',
     hint: '选择账号，再勾选要同步的 Skill。保存后，该账号的副本将自动参与同步。',
     preview: '只修改 {{name}} 的 {{count}} 项分配。保存或撤销后可切换账号。',

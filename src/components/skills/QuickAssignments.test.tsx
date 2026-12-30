@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QuickContext, type QuickTargets } from '../../hooks/useQuickTargets'
 import { AppAssignments, AssignmentBoard, LocalSkillRow } from './QuickAssignments'
-import { filterLocal, localForGroup } from './localRules'
+import { indexConflicts, localForGroup, matchesLocal } from './localRules'
+import type { ComponentProps } from 'react'
+import { LocalDiscovery } from './ExplorePage'
+import SkillsList from './SkillsList'
 import type { LocalSkill } from './types'
 import { assignmentCoverage, botLabels, groupTargets, softwareIconKey, type Group } from './quickRules'
 import type { BotOverview, ManagedSkill, SkillRootInstanceDto } from './types'
@@ -90,19 +93,48 @@ describe('software assignment icons', () => {
 })
 
 describe('local inventory', () => {
-  it('searches by Skill and source while respecting scope, tags and problem filters', () => {
-    const filters = {
-      searchQuery: ' SAMPLE ', scopeFilter: 'all' as const, toolFilter: 'all',
-      selectedTagIds: [], includeUntagged: false,
-    }
-    const items = [localBot, { ...localBot, name: 'sample-other', path: '/other', key: '1' }]
-    expect(filterLocal(items, filters)).toHaveLength(2)
-    expect(filterLocal(items, { ...filters, searchQuery: '示例助手' })).toHaveLength(2)
-    expect(filterLocal(items, { ...filters, scopeFilter: 'project' })).toEqual([])
-    expect(filterLocal(items, { ...filters, toolFilter: 'Other' })).toEqual([])
-    expect(filterLocal(items, { ...filters, selectedTagIds: [1] })).toEqual([])
-    expect(filterLocal(items, { ...filters, includeUntagged: true })).toHaveLength(2)
-    expect(filterLocal(items, { ...filters, onlyProblemFilter: new Set<string>() })).toEqual([])
+  it('searches discovery locally, indexing only conflicting sources by case-insensitive name', () => {
+    expect(matchesLocal(localBot, ' SAMPLE ')).toBe(true)
+    expect(matchesLocal(localBot, '示例助手')).toBe(true)
+    expect(matchesLocal(localBot, 'other')).toBe(false)
+    const bot = { ...localBot, name: 'DEMO', conflict: true }
+    const tool = { ...bot, name: 'demo', kind: 'tool' as const, tool: 'example' }
+    const conflicts = indexConflicts([localBot, bot, tool])
+    expect([...conflicts.keys()]).toEqual(['demo'])
+    expect(conflicts.get('demo')).toEqual([bot, tool])
+  })
+
+  it.each(['list', 'cards'] as const)('keeps %s managed-only and marks the matching app', viewMode => {
+    const tool = { ...localBot, kind: 'tool' as const, name: 'DEMO', tool: 'example', app: 'Example', conflict: true }
+    const props = {
+      visibleSkills: ['demo', 'demo-other', 'demo-third'].map(name => ({
+        ...skill, name, id: name, tags: [], central_path: '/library/' + name, version: '2.0',
+      })),
+      installedTools: [{ id: 'example', label: 'Example' }], localItems: [localBot, tool],
+      viewMode, selectedSkillIds: [], getGithubInfo: () => null, getSkillSourceLabel: () => '',
+      formatRelative: () => '', getSkillScope: () => 'global', getSkillProjects: () => [],
+      t: (key: string) => key,
+    } as unknown as ComponentProps<typeof SkillsList>
+    const html = renderToStaticMarkup(<SkillsList {...props}/>)
+    expect(html.match(/class="skill-identity"/g)).toHaveLength(3)
+    expect(html.match(/has-local-conflict/g)).toHaveLength(1)
+    expect(html).toContain('Example · inventory.sameName · v1.0')
+    expect(html).not.toContain('sample-private')
+    expect(html).not.toContain('inventory.adopt')
+    expect(renderToStaticMarkup(<SkillsList {...props} visibleSkills={[]}/>)).toContain('skillsEmpty')
+    expect(renderToStaticMarkup(<SkillsList {...props} localItems={[]}/>)).not.toContain('has-local-conflict')
+  })
+
+  it('keeps assigned counts and the picker on a group with a conflicting Bot copy', () => {
+    const bots = botData(3)
+    const group = groupTargets([], bots)[0]
+    const html = renderToStaticMarkup(<QuickContext.Provider value={{ bots } as QuickTargets}>
+      <AppAssignments skill={skill} group={group} conflicts={[{ ...localBot, name: skill.name, conflict: true }]}/>
+    </QuickContext.Provider>)
+    expect(html).toContain('Orca 3/10 · inventory.sameName')
+    expect(html).toContain('inventory-warning')
+    expect(html).toContain('aria-haspopup="dialog"')
+    expect(html).not.toContain('inventory.adopt')
   })
 
   it('matches a real group member by provider and key, even with repeated display names', () => {
@@ -116,15 +148,19 @@ describe('local inventory', () => {
     expect(localForGroup([localBot, account, { ...account, key: 'Profile 2' }], accountGroup, '')).toEqual([account])
   })
 
-  it('shows source and adoption on the quick page even with an empty managed library', () => {
+  it('shows unregistered rows only in local discovery, including when no skills are managed', () => {
     const bots = botData(1)
     const targets = { bots, groups: groupTargets([], bots) } as QuickTargets
     const html = renderToStaticMarkup(<AssignmentBoard kind="bot" skills={[]} inventory={inventory}
       initialTool="" targets={targets} detailed={() => {}} />)
+    expect(html).not.toContain('sample-private')
+    expect(html).toContain('bots.noMatch')
+    const discovery = renderToStaticMarkup(<LocalDiscovery inventory={inventory} plan={null}
+      loading={false} onReviewImport={() => {}} onOpenScanSettings={() => {}}
+      t={((key: string) => key) as ComponentProps<typeof LocalDiscovery>['t']}/>)
     for (const value of ['sample-private', '示例助手', 'inventory.local', 'inventory.adopt']) {
-      expect(html).toContain(value)
+      expect(discovery).toContain(value)
     }
-    expect(html).not.toContain('bots.noMatch')
   })
 
   it('renders conflicts without an adoption action', () => {
@@ -152,11 +188,11 @@ describe('Bot assignment list', () => {
     expect(html).not.toContain('<table')
     expect(html.match(/class="bot-avatar"/g)).toHaveLength(10)
     expect(html.match(/class="bot-avatar" aria-pressed="true"/g)).toHaveLength(3)
-    expect(html.match(/class="skill-identity"/g)).toHaveLength(2)
-    expect(html.match(/class="skill-version-badge"/g)).toHaveLength(2)
+    expect(html.match(/class="skill-identity"/g)).toHaveLength(1)
+    expect(html.match(/class="skill-version-badge"/g)).toHaveLength(1)
     expect(html).toContain('Orca 3/10')
     expect(html).not.toContain('<code>')
-    expect(html).toContain('inventory.adopt')
+    expect(html).not.toContain('inventory.adopt')
   })
 
   it('keeps duplicate initials distinct without changing the routing keys', () => {

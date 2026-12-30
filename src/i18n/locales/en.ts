@@ -306,7 +306,13 @@ export default {
   skillsEmpty: 'No matching Skills.',
   inventory: {
     readOnly: 'Read only',
-    counts: '{{managed}} managed · {{local}} local only',
+    discover: 'Local discovery',
+    search: 'Search by skill, app, bot or account',
+    hint: 'Unmanaged skills appear here. Shared folders and name conflicts are read-only.',
+    empty: 'No unmanaged skills found',
+    sameName: 'Local copy with the same name',
+    managedVersion: 'Managed version',
+    protected: 'These local copies are outside sync. Their files are preserved. See Add Skills → Local discovery for details.',
     local: 'Local only',
     bot: 'Bot',
     account: 'Account',
@@ -506,7 +512,7 @@ export default {
     offline: 'Review {{count}} skipped folders or unmatched settings in Manage details.',
   },
   accounts: {
-    counts: '{{managed}} managed · {{local}} local only',
+    counts: '{{managed}} managed',
     title: 'Account management',
     hint: 'Select an account and check Skills to sync. Saved copies sync automatically.',
     preview: '{{count}} changes for {{name}} only. Save or reset to switch accounts.',

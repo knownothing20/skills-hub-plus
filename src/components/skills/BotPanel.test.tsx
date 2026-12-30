@@ -53,9 +53,10 @@ describe('Cross-application Bot assignments', () => {
     expect(modeFor(reset, 'demo')).toBe('inherit')
     expect(assigned(reset, [], 'demo')).toBe(false)
   })
-  it('shows the selected bot, local entries, and conflicts', () => {
+  it('shows managed conflicts for the selected bot without listing unmanaged skills', () => {
     const view = render('one')
-    for (const field of ['Reviewer', 'bots.conflict', 'private-skill', 'bots.exclude', 'bots.follow', '1.2.3']) expect(view).toContain(field)
+    for (const field of ['Reviewer', 'bots.conflict', 'bots.exclude', 'bots.follow', '1.2.3']) expect(view).toContain(field)
+    expect(view).not.toContain('private-skill')
     expect(view).not.toContain('bots.sharedHint')
     expect(render('')).not.toContain('private-skill')
   })

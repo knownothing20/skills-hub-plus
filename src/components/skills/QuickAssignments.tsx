@@ -7,7 +7,6 @@ import { QuickContext, type QuickTargets } from '../../hooks/useQuickTargets'
 import { assignmentCoverage, botLabels, cellFor, groupsFor, softwareIconKey, type Group, type Member } from './quickRules'
 import type { LocalSkill, ManagedSkill } from './types'
 import type { LocalInventory } from '../../hooks/useLocalInventory'
-import { localForGroup } from './localRules'
 import ToolIcon from './ToolIcon'
 import SkillIcon from './SkillIcon'
 import SkillIdentity from './SkillIdentity'
@@ -107,12 +106,46 @@ function Action({ member, skill, targets, list = false, monogram }: {
   </>
 }
 
-function ChoicePopup({ group, anchor, skill, targets, close }: {
-  group: Group; anchor?: DOMRect; skill: ManagedSkill; targets: QuickTargets; close: () => void
+function ConflictDetails({ skill, items }: { skill: ManagedSkill; items: LocalSkill[] }) {
+  const { t } = useTranslation()
+  if (!items.length) return null
+  return <section className="inventory-details">
+    <strong>{t('inventory.sameName')}</strong>
+    <p>{t('inventory.managedVersion')} · {skill.version ? 'v' + skill.version : '—'}</p>
+    {items.map(item => <div key={item.path}>
+      <p>{[item.app, item.owner, item.key, item.version && 'v' + item.version].filter(Boolean).join(' · ')}</p>
+      <code>{item.path}</code>
+    </div>)}
+    <p>{t('inventory.protected')}</p>
+  </section>
+}
+
+export function ConflictIcon({ skill, items, toolKey, avatar }: {
+  skill: ManagedSkill; items: LocalSkill[]; toolKey: string; avatar?: string | null
+}) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const name = items[0].app
+  const label = [name, t('inventory.sameName'), ...items.map(item => item.version && 'v' + item.version)].filter(Boolean).join(' · ')
+  return <>
+    <button type="button" className="tool-sync-btn has-local-conflict" aria-label={label} title={label}
+      aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
+      <ToolIcon toolKey={toolKey} label={name} avatar={avatar ?? undefined}/>
+      <CircleAlert className="inventory-warning" aria-hidden="true" size={13}/>
+    </button>
+    {open && <Popup title={skill.name} close={() => setOpen(false)}>
+      <ConflictDetails skill={skill} items={items}/>
+    </Popup>}
+  </>
+}
+
+function ChoicePopup({ group, anchor, skill, targets, close, conflicts = [] }: {
+  conflicts?: LocalSkill[]; group: Group; anchor?: DOMRect; skill: ManagedSkill; targets: QuickTargets; close: () => void
 }) {
   const { t } = useTranslation()
   const name = group.tool ? t('tools.' + group.tool, { defaultValue: group.provider }) : group.provider
   return <Popup title={name + ' · ' + skill.name} anchor={anchor} close={close}>
+    <ConflictDetails skill={skill} items={conflicts}/>
     <div className="quick-choices">
       {group.members.map(member => <Action key={member.id} member={member} skill={skill} targets={targets} list/>)}
     </div>
@@ -124,8 +157,8 @@ function SoftwareIcon({ group, name }: { group: Group; name: string }) {
   return <ToolIcon toolKey={softwareIconKey(group)} label={name} avatar={group.brand?.avatar}/>
 }
 
-export function AppAssignments({ skill, group, children, onContextMenu }: {
-  skill: ManagedSkill; group: Group; children?: ReactNode; onContextMenu?: MouseEventHandler<HTMLButtonElement>
+export function AppAssignments({ skill, group, children, onContextMenu, conflicts = [] }: {
+  conflicts?: LocalSkill[]; skill: ManagedSkill; group: Group; children?: ReactNode; onContextMenu?: MouseEventHandler<HTMLButtonElement>
 }) {
   const { t } = useTranslation()
   const targets = useContext(QuickContext)!
@@ -133,16 +166,18 @@ export function AppAssignments({ skill, group, children, onContextMenu }: {
   const name = group.tool ? t('tools.' + group.tool, { defaultValue: group.provider }) : group.provider
   const { count, total, paused } = assignmentCoverage(skill, group, targets.bots)
   const label = t('quick.open', { name, count, total }) + (paused ? t('quick.paused', { count: paused }) : '')
+  const hint = conflicts.length ? label + ' · ' + t('inventory.sameName') : label
   const partial = count > 0 && count < total
   return <>
-    <button type="button" aria-label={label} title={label} aria-haspopup="dialog" aria-expanded={!!anchor}
-      className={'tool-sync-btn assignment-icon ' + (!count ? 'not-synced' : partial ? 'partial' : 'synced')}
+    <button type="button" aria-label={hint} title={hint} aria-haspopup="dialog" aria-expanded={!!anchor}
+      className={'tool-sync-btn assignment-icon ' + (conflicts.length ? 'has-local-conflict ' : '') + (!count ? 'not-synced' : partial ? 'partial' : 'synced')}
       onContextMenu={onContextMenu} onClick={e => setAnchor(e.currentTarget.getBoundingClientRect())}>
       <SoftwareIcon group={group} name={name}/>
       {count > 0 && <span className={'instance-badge' + (partial ? ' is-partial' : '')} aria-hidden="true">{count}</span>}
       {children}
+      {conflicts.length > 0 && <CircleAlert className="inventory-warning" aria-hidden="true" size={13}/>}
     </button>
-    {anchor && <ChoicePopup targets={targets} group={group} anchor={anchor} skill={skill} close={() => setAnchor(undefined)}/>}
+    {anchor && <ChoicePopup conflicts={conflicts} targets={targets} group={group} anchor={anchor} skill={skill} close={() => setAnchor(undefined)}/>}
   </>
 }
 
@@ -155,8 +190,8 @@ export function InventoryStatus({ inventory }: { inventory: LocalInventory }) {
   return inventory.reading ? <p role="status">{t('inventory.reading')}</p> : null
 }
 
-export function LocalSkillRow({ skill, inventory, disabled, onAdopted }: {
-  skill: LocalSkill; inventory: LocalInventory; disabled?: boolean; onAdopted?: () => void
+export function LocalSkillRow({ skill, inventory, disabled }: {
+  skill: LocalSkill; inventory: LocalInventory; disabled?: boolean
 }) {
   const { t } = useTranslation()
   // Keep the source reviewed by the user. A refreshed account must require a new confirmation.
@@ -214,7 +249,7 @@ export function LocalSkillRow({ skill, inventory, disabled, onAdopted }: {
         <button type="button" onClick={close}>{t('quick.cancel')}</button>
         <button type="button" className="local-confirm" disabled={blocked || reviewed !== skill} onClick={async () => {
           close()
-          if (await inventory.adopt(reviewed)) onAdopted?.()
+          await inventory.adopt(reviewed)
         }}>{t('inventory.adopt')}</button>
       </footer>
     </Popup>}
@@ -283,7 +318,6 @@ export function AssignmentBoard({ kind, targets, skills, initialTool, detailed, 
   const error = bot ? targets.botError : targets.accountError
   const term = query.trim().toLowerCase()
   const filtered = skills.filter(s => s.name.toLowerCase().includes(term) || s.description?.toLowerCase().includes(term))
-  const local = localForGroup(inventory.items, selected, query)
   const members = selected?.members ?? []
   const labels = botLabels(members)
   const Glyph = bot ? Bot : Users
@@ -326,16 +360,12 @@ export function AssignmentBoard({ kind, targets, skills, initialTool, detailed, 
     {!selected ? <p>{t(busy ? 'accounts.working' : bot ? 'bots.empty' : 'accounts.empty')}</p> :
       list ? <div key={selected.id} className="bot-scroll" tabIndex={0} aria-label={selected.provider}>
         <div className="skills-table list-view">
-          {local.map(skill => <LocalSkillRow key={skill.path} skill={skill} inventory={inventory} disabled={busy || error}/>)}
           {filtered.map(skill => <BotSkillRow key={skill.id} skill={skill} group={selected} labels={labels}
             targets={targets} formatRelative={formatRelative}/>)}
         </div>
-        {!filtered.length && !local.length && !inventory.reading && <p className="empty">{t('bots.noMatch')}</p>}
+        {!filtered.length && <p className="empty">{t('bots.noMatch')}</p>}
       </div> :
       <div key={selected.id} className="quick-scroll" tabIndex={0}>
-        {local.length > 0 && <div className="quick-local list-view">
-          {local.map(skill => <LocalSkillRow key={skill.path} skill={skill} inventory={inventory} disabled={busy || error}/>)}
-        </div>}
         <table aria-label={selected.provider}>
           <thead><tr><th scope="col">{t('quick.skills', { count: filtered.length })}</th>
             {members.map(member => <th scope="col" key={member.id} title={member.name + ' · ' + member.detail}>
@@ -351,7 +381,7 @@ export function AssignmentBoard({ kind, targets, skills, initialTool, detailed, 
             {members.map(member => <td key={member.id}><Action member={member} skill={skill} targets={targets}/></td>)}
           </tr>)}</tbody>
         </table>
-        {!filtered.length && !local.length && !inventory.reading && <p>{t('bots.noMatch')}</p>}
+        {!filtered.length && <p>{t('bots.noMatch')}</p>}
       </div>}
   </section>
 }

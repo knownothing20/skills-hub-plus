@@ -1,16 +1,90 @@
-import { memo, useMemo } from 'react'
-import { Plus, Search, Star } from 'lucide-react'
+import { memo, useMemo, useState } from 'react'
+import { MessageCircle, Plus, RefreshCw, Search, SlidersHorizontal, Star } from 'lucide-react'
 import type { TFunction } from 'i18next'
-import type { FeaturedSkillDto, ManagedSkill, OnlineSkillDto } from './types'
+import { InventoryStatus, LocalSkillRow } from './QuickAssignments'
+import { matchesLocal } from './localRules'
+import type { LocalInventory } from '../../hooks/useLocalInventory'
+import type { OnboardingPlan, FeaturedSkillDto, ManagedSkill, OnlineSkillDto } from './types'
 
-type ExplorePageProps = {
+type DiscoveryProps = {
+  inventory: LocalInventory
+  plan: OnboardingPlan | null
+  onReviewImport: () => void
+  onOpenScanSettings: () => void
+  loading: boolean
+  t: TFunction
+}
+
+export function LocalDiscovery({ inventory, plan, onReviewImport, onOpenScanSettings, loading, t }: DiscoveryProps) {
+  const [query, setQuery] = useState('')
+  const items = inventory.items.filter(item => matchesLocal(item, query))
+  return <>
+    <div className="explore-hero">
+      <div className="explore-search-row">
+        <div className="explore-search-wrap">
+          <Search size={16} className="explore-search-icon" />
+          <input type="search" className="explore-search-input" aria-label={t('inventory.search')}
+            placeholder={t('inventory.search')} value={query} onChange={e => setQuery(e.target.value)}/>
+        </div>
+        <button type="button" className="btn btn-secondary" onClick={inventory.refresh}
+          disabled={loading || inventory.reading || inventory.writing}><RefreshCw size={15}/>{t('bots.refresh')}</button>
+      </div>
+      <div className="explore-source-label">{t('inventory.hint')}</div>
+    </div>
+    <div className="explore-scroll local-discovery">
+      {!query.trim() && plan && plan.groups && plan.groups.length > 0 ? (
+        <div className="discovered-banner">
+          <div className="banner-left">
+            <div className="banner-icon">
+              <MessageCircle size={18} />
+            </div>
+            <div className="banner-content">
+              <div className="banner-title">{t('discoveredTitle')}</div>
+              <div className="banner-subtitle">
+                {t('discoveredCount', { count: plan.groups.length })}{' '}
+                {plan.groups.slice(0, 5).map((g) => g.name).join(' · ')}
+                {plan.groups.length > 5 ? ' …' : ''}
+              </div>
+            </div>
+          </div>
+          <div className="discovered-banner-actions">
+            <button
+              className="btn btn-secondary"
+              type="button"
+              onClick={onOpenScanSettings}
+              disabled={loading}
+            >
+              <SlidersHorizontal size={15} />
+              {t('discoveryScan.action')}
+            </button>
+            <button
+              className="btn btn-warning"
+              type="button"
+              onClick={onReviewImport}
+              disabled={loading}
+            >
+              {t('reviewImport')}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <InventoryStatus inventory={inventory}/>
+      {!items.length && (query.trim() || !plan?.groups?.length) && !inventory.reading && !inventory.error &&
+        <div className="explore-empty">{t(query.trim() ? 'searchEmpty' : 'inventory.empty')}</div>}
+      <div className="skills-table list-view">
+        {items.map(skill => <LocalSkillRow key={skill.path} skill={skill} inventory={inventory} disabled={loading}/>)}
+      </div>
+    </div>
+  </>
+}
+
+type ExplorePageProps = DiscoveryProps & {
   featuredSkills: FeaturedSkillDto[]
   featuredLoading: boolean
   exploreFilter: string
   searchResults: OnlineSkillDto[]
   searchLoading: boolean
   managedSkills: ManagedSkill[]
-  loading: boolean
   onExploreFilterChange: (value: string) => void
   onInstallSkill: (sourceUrl: string, skillName?: string) => void
   onOpenManualAdd: (tab?: 'git' | 'local') => void
@@ -24,6 +98,7 @@ function formatCount(n: number): string {
 }
 
 const ExplorePage = ({
+  inventory, plan, onReviewImport, onOpenScanSettings,
   featuredSkills,
   featuredLoading,
   exploreFilter,
@@ -36,6 +111,7 @@ const ExplorePage = ({
   onOpenManualAdd,
   t,
 }: ExplorePageProps) => {
+  const [discover, setDiscover] = useState(false)
   const filteredSkills = useMemo(() => {
     if (!exploreFilter.trim()) return featuredSkills
     const lower = exploreFilter.toLowerCase()
@@ -79,8 +155,12 @@ const ExplorePage = ({
   return (
     <div className="explore-page">
       <div className="explore-tabs" role="tablist" aria-label={t('addSkills')}>
-        <button className="active" type="button" role="tab" aria-selected="true">
+        <button className={discover ? '' : 'active'} type="button" role="tab" aria-selected={!discover} onClick={() => setDiscover(false)}>
           {t('exploreTabs.online')}
+        </button>
+        <button type="button" className={discover ? 'active' : ''} role="tab" aria-selected={discover}
+          onClick={() => setDiscover(true)}>
+          {t('inventory.discover')} ({inventory.items.length})
         </button>
         <button type="button" role="tab" aria-selected="false" onClick={() => onOpenManualAdd('git')}>
           {t('exploreTabs.git')}
@@ -89,6 +169,8 @@ const ExplorePage = ({
           {t('exploreTabs.local')}
         </button>
       </div>
+      {discover ? <LocalDiscovery inventory={inventory} plan={plan} loading={loading} t={t}
+        onReviewImport={onReviewImport} onOpenScanSettings={onOpenScanSettings}/> : <>
       <div className="explore-hero">
         <div className="explore-search-row">
           <div className="explore-search-wrap">
@@ -222,6 +304,7 @@ const ExplorePage = ({
           </>
         )}
       </div>
+      </>}
     </div>
   )
 }
