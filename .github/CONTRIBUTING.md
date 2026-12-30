@@ -2,39 +2,16 @@
 
 Thanks for taking the time to contribute to Skills Hub!
 
-## Development Requirements
+## Local development
 
-- Node.js 18+ (recommended: 20+)
-- Rust (stable)
-- Tauri system dependencies (install per the official Tauri docs for macOS/Windows/Linux)
+Use Node.js 20+, npm and rustfmt (via Cargo). Run `npm ci` once, then `npm run dev` for the web UI only.
+Use the Windows artifact for desktop checks. The local launchers never build a missing executable.
 
-## Run Locally
+## Before submitting a PR
 
-```bash
-npm install
-npm run tauri:dev
-```
-
-## Quality Checks
-
-```bash
-npm run lint
-npm run build
-```
-
-## Run Unit Tests
-
-Rust unit tests live under `src-tauri/src/core/tests/`.
-
-```bash
-cd src-tauri
-cargo test
-```
-
-## Before Submitting a PR
-
-- Ensure `npm run lint` and `npm run build` pass
-- Ensure `cd src-tauri && cargo test` pass
+- Run `npm run check` for version, privacy, lint, type checks, frontend tests and Rust formatting.
+- Do not run Rust compilation, Clippy, tests, coverage or Tauri builds locally, including through editor tasks or temporary target directories.
+- Check the GitHub Actions CI results for the exact commit. Linux runs the complete Rust suite. Windows checks MSVC targets and compiles library tests. Only request a manual Windows release after CI passes.
 - Keep changes small and focused (do not commit local configs/caches/build artifacts)
 - For UI changes, include screenshots or a short recording
 

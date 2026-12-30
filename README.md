@@ -222,8 +222,8 @@ On a new machine: copy the folder, double-click `dist-app\skills-hub.exe` — th
 
 ## Build
 
-- **Cloud (recommended)**: GitHub → **Actions → Build Windows (manual)** → *Run workflow* → download `release-assets-x64` (portable exe + NSIS installer). Free on public repos; ~3 min once cached. Use it consciously — avoid unnecessary runs.
-- **Local**: `npm install`, then `npm run tauri:build` (or `dev/build_release.ps1`). Requires Node 20+, Rust/MSVC and ~14 GB of build cache.
+- **Local checks** — Run `npm run check` for version, privacy, lint, TypeScript, frontend tests and Rust formatting. Keep Rust compilation and tests off the workstation.
+- **GitHub Actions** — CI builds the frontend, runs Clippy and Rust tests on Linux, and checks MSVC targets and test compilation on Windows. After CI passes, use **Build Windows (manual)** for the same commit when needed. Download `release-assets-x64` for the portable app, CLI and NSIS installer.
 
 ## Documentation
 

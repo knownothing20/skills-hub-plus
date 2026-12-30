@@ -202,8 +202,8 @@ skill-hub/            (仓库文件夹,放哪个盘都行)
 
 ## 构建
 
-- **云端编译(推荐)**:GitHub → **Actions → Build Windows (manual)** → *Run workflow* → 下载 `release-assets-x64`(便携版 exe + NSIS 安装包)。公开仓库免费,缓存命中后约 3 分钟。**按需触发,避免不必要的运行**。
-- **本地编译**:`npm install` 后执行 `npm run tauri:build`(或 `dev/build_release.ps1`)。需要 Node 20+、Rust/MSVC,编译缓存约占 14 GB 硬盘。
+- 本地运行 `npm run check` 检查版本、隐私、代码规范、类型、前端测试和 Rust 格式。Rust 编译和测试全部交给 GitHub Actions。
+- CI 在 Linux 运行 Clippy 和完整 Rust 测试，在 Windows 检查 MSVC 目标并编译测试。需要新版时，确认同一提交 CI 通过后，在 **Build Windows (manual)** 下载构建产物 `release-assets-x64`（便携版、CLI、NSIS 安装包）。
 
 ## 文档
 

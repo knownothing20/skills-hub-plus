@@ -4,30 +4,25 @@
 
 ## 🚫 硬性红线(违反即事故)
 
-1. **禁止本地编译出包**:不运行 `npm run tauri:dev` / `tauri build` / `build_release*`。程序一律由 GitHub Actions 云端编译(见下文流程)。`src-tauri\target\` 保持删除状态,谁生成谁负责删干净。
+1. **Rust 编译和测试只在 GitHub Actions 执行**。本地仅允许 Rust 格式检查和源码审阅。禁止本地 cargo check、Clippy、构建、测试（含 --no-run）、覆盖率、Tauri 开发和打包，禁止通过临时目录、CARGO_TARGET_DIR、其他脚本或编辑器后台任务变相编译。不要创建或自动删除 target，也不要清理已有缓存。
 2. **禁止移动/重命名**:`skills\`(母版库,几十个工具 junction 指向它)、`dist-app\`(程序路径解析依赖相对位置)、`package.json`/`.git`(exe 定位母版库的锚点)。根目录其余文件的"位置"也基本是工具锚点,不做目录美化。
 3. **禁止触碰私密目录内容**:`skills\`、`backup\`、`release\` 被 gitignore,是用户数据,任何代码/脚本/文档不得使其进入 git。
-4. **GitHub Actions 节约纪律**:不频繁触发构建。日常推送让 CI 自动校验;**只有需要新版 exe 时才手动跑一次 Build Windows**;纯文档/脚本类推送用"禁用 CI → push → 启用 CI"避免无效运行:
-   ```bash
-   gh workflow disable "CI" && git push origin main && gh workflow enable "CI"
-   ```
+4. **云端验证**。仅在用户授权推送后使用 GitHub Actions 校验对应提交。保留 CI，不能以节约构建次数为由关闭检查。只有需要新版 exe 且获得发布授权时才触发 Build Windows (manual)。
 5. **git 身份**:全部提交署名 `knownothing20 <137740359+knownothing20@users.noreply.github.com>`(已配置,勿改;数字是 GitHub 账号 ID)。
 
 ## ✅ 标准开发流程(唯一正确流程)
 
 ```
-1. 开发     在本地改代码(前端 + Rust)
-2. 本地验证 ① npx tsc -b            → 0 错误
-           ② npx vitest run        → 全部通过(不许减少既有测试)
-           ③ 改了 Rust → dev\verify-rust.bat(check+fmt+测试编译,自动清缓存)
-3. 提交推送 git add/commit/push(信息格式见下文)
-4. 线上编译 【仅当需要新 exe】GitHub → Actions → Build Windows (manual) → Run workflow
-5. 更新程序 下载产物 release-assets-x64 →
-           portable.exe 覆盖 dist-app\skills-hub.exe(先退出运行中的程序)→
-           旧版挪入 release\<日期或版本>\ 归档 → 根目录快捷方式自动指向最新
+1. 本地编辑代码和测试。运行 npm run check（版本、隐私、lint、TypeScript、Vitest、Rust 格式）。
+2. 改动 Rust 时审阅调用方、测试和平台分支。dev\verify-rust.bat 兼容旧入口，只检查格式。
+3. 仅提交本次文件。推送需授权。未推送时说明 Rust 编译与测试尚未在云端验证。
+4. 按提交 SHA 核对 ci.yml。web 构建前端，rust 在 Linux 执行 Clippy 和完整测试，
+   rust-windows 执行 MSVC 检查与测试编译。失败时读取日志修正，不回退到本地编译。
+5. 如需发布，在同一提交 CI 全部通过后按授权触发 release.yml，下载 release-assets-x64。
+   核对提交、摘要和版本，备份程序和数据库，正常退出旧版后替换 dist-app 下的程序并验收。
 ```
 
-本地验证的 Rust 环境注意:必须在 MSVC 环境下跑 cargo(脚本已处理);直接在 Git Bash 裸跑 cargo 会因 GNU `link` 抢占链接器而报假错。Windows 本机**无法执行** Rust 测试二进制(上游已知 `STATUS_ENTRYPOINT_NOT_FOUND` 问题),测试执行交给 CI 的 Linux 环境,本地只做编译验证。
+本地仅需 Node.js、项目依赖和 rustfmt。编辑器应关闭保存时的 cargo check、构建脚本和过程宏编译。发现历史缓存时只报告路径和来源，清理需另行确认。
 
 ## 📁 目录布局
 
@@ -51,7 +46,7 @@
 ## 📐 编码规范(摘要)
 
 - TypeScript 严格模式,`noUnusedLocals/Parameters` 全开——未使用即编译错;组件 PascalCase,props 类型 `XxxProps`;样式进 `App.css`/`figma.css`,语义类名 kebab-case。
-- Rust:snake_case;新 core 模块记得 `core/mod.rs` 导出;测试用 `tempfile` 造数据,不依赖 symlink(跨平台);提交前 `cargo fmt --all`。
+- Rust:snake_case;新 core 模块记得 `core/mod.rs` 导出;测试用 `tempfile` 造数据,不依赖 symlink(跨平台);提交前用 `npm run rust:fmt:check` 检查格式，修正后复核差异。
 - 改 UI 前先读 `docs/UI-DESIGN-GUIDELINES.md`(仅界面任务需要)。
 - 只做加法与必要修改,不顺手重构无关代码。
 
