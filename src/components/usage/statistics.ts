@@ -57,6 +57,23 @@ export function startOfPeriod(now: number, period: Period) {
   return date.getTime()
 }
 
+// Evidence labels describe the whole local index, independently of the
+// selected ranking period. Never infer a load from a read or a test.
+export function sourceEvidence(snapshot: UsageSnapshot) {
+  const evidence = new Map<string, Set<UsageEvent['kind'] | 'requests'>>()
+  function add(app: string, kind: UsageEvent['kind'] | 'requests') {
+    let kinds = evidence.get(app)
+    if (!kinds) {
+      kinds = new Set()
+      evidence.set(app, kinds)
+    }
+    kinds.add(kind)
+  }
+  for (const event of snapshot.events) add(event.app, event.kind)
+  for (const hint of snapshot.hints ?? []) if (hint.reads > 0) add(hint.app, 'requests')
+  return evidence
+}
+
 export function summarizeUsage(
   snapshot: UsageSnapshot,
   skills: { name: string, version?: string | null }[],

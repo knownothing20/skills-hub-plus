@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { groupUsage, loadTrend, startOfPeriod, summarizeUsage } from './statistics'
+import { groupUsage, loadTrend, sourceEvidence, startOfPeriod, summarizeUsage } from './statistics'
 import type { UsageFilters } from './statistics'
 import type { UsageEvent, UsageSnapshot } from './types'
 import { resources } from '../../i18n/resources'
@@ -18,6 +18,20 @@ const snapshot: UsageSnapshot = {
 }
 
 describe('local usage', () => {
+  it('separates observed evidence and excluded mirrors from usage totals', () => {
+    const data: UsageSnapshot = {
+      ...snapshot,
+      sources: [...snapshot.sources, { app: 'Codex', mirrored: 4, state: 'ok', oldestAt: null, hasMore: false }],
+      events: [event, { ...event, app: 'Codex', kind: 'read' }, { ...event, app: 'Codex', kind: 'test' }],
+      hints: [{ app: 'Profile app', name: 'Writer', account: 'A', reads: 3 }],
+    }
+    const kinds = sourceEvidence(data)
+    expect(kinds.get('Orca')).toEqual(new Set(['loaded']))
+    expect(kinds.get('Codex')).toEqual(new Set(['read', 'test']))
+    expect(kinds.get('Profile app')).toEqual(new Set(['requests']))
+    expect(summarizeUsage(data, skills, filters)).toMatchObject({ loads: [event.at], reads: 1 })
+    expect(summarizeUsage(data, skills, { ...filters, app: 'Codex' }).loads).toHaveLength(0)
+  })
   it('isolates explicit tests and reports journal coverage even for sparse usage', () => {
     const events: UsageEvent[] = [{ ...event, kind: 'test', version: '1.0' }]
     const source = { ...snapshot.sources[0], history: 'covered' as const, scanFrom: now - 30 * 86400000, oldestAt: null, hasMore: true }

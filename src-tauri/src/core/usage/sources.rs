@@ -10,14 +10,21 @@ mod tests;
 
 const ORCA: &str = r#"
     SELECT j.session_id, j.payload_json ->> '$.body.callId',
-           j.payload_json ->> '$.observedAt', j.payload_json ->> '$.body.input.id',
+           j.payload_json ->> '$.observedAt',
+           CASE WHEN json_type(j.payload_json,'$.body.input.id') IS NULL
+                   AND json_type(j.payload_json,'$.body.input.name') = 'text'
+                THEN j.payload_json ->> '$.body.input.name'
+                WHEN json_type(j.payload_json,'$.body.input.id') = 'text'
+                THEN j.payload_json ->> '$.body.input.id' END,
            j.payload_json ->> '$.body.state',
            CASE WHEN length(CAST(s.record_json AS BLOB)) <= 4194304 AND json_valid(s.record_json)
                 THEN s.record_json ->> '$.launchDirectory' END,
            CASE WHEN length(CAST(s.record_json AS BLOB)) <= 4194304 AND json_valid(s.record_json)
                 THEN s.record_json ->> '$.provider' END,
-           substr(j.payload_json ->> '$.body.output.head', 1, 4096),
-           CASE WHEN length(j.output_blob) <= 1048576 THEN j.output_blob END,
+           CASE WHEN j.payload_json ->> '$.body.name' = 'skill'
+                THEN substr(j.payload_json ->> '$.body.output.head', 1, 4096) END,
+           CASE WHEN j.payload_json ->> '$.body.name' = 'skill'
+                     AND length(j.output_blob) <= 1048576 THEN j.output_blob END,
            j.payload_json ->> '$.body.name',
            j.payload_json ->> '$.body.input.path',
            j.payload_json ->> '$.body.input.command',
@@ -28,13 +35,20 @@ const ORCA: &str = r#"
              OR CASE WHEN length(CAST(s.record_json AS BLOB)) <= 4194304 AND json_valid(s.record_json)
                      THEN json_type(s.record_json, '$.isTest') = 'true'
                        OR json_type(s.record_json, '$.test') = 'true' END,
-           j.payload_json ->> '$.body.input.name'
+           j.payload_json ->> '$.body.input.name',
+           CASE WHEN length(CAST(s.record_json AS BLOB)) <= 4194304 AND json_valid(s.record_json)
+                THEN CASE WHEN json_type(s.record_json, '$.providerHandleChain') = 'array'
+                          THEN s.record_json ->> '$.providerHandleChain' END END
     FROM journal_items j
     LEFT JOIN agent_session_records s ON s.session_id = j.session_id
     WHERE j.rowid > ?1 AND j.rowid <= ?2 AND j.kind = 'tool-call'
       AND CASE WHEN length(CAST(j.payload_json AS BLOB)) <= 4194304
                     AND json_valid(j.payload_json)
-               THEN j.payload_json ->> '$.body.name' IN ('skill', 'read', 'shell') END
+               THEN CASE j.payload_json ->> '$.body.name'
+                   WHEN 'skill' THEN 1
+                   WHEN 'read' THEN j.payload_json ->> '$.body.input.path' LIKE '%SKILL.md'
+                   WHEN 'shell' THEN j.payload_json ->> '$.body.input.command' LIKE '%SKILL.md%'
+               END END
     ORDER BY j.rowid
 "#;
 
@@ -52,7 +66,11 @@ const OPENCODE: &str = r#"
     FROM part p LEFT JOIN session s ON s.id = p.session_id
     WHERE p.rowid > ?1 AND p.rowid <= ?2
       AND CASE WHEN length(CAST(p.data AS BLOB)) <= 4194304 AND json_valid(p.data)
-               THEN p.data ->> '$.type' = 'tool' AND p.data ->> '$.tool' IN ('skill', 'read', 'bash') END
+               THEN p.data ->> '$.type' = 'tool' AND CASE p.data ->> '$.tool'
+                   WHEN 'skill' THEN 1
+                   WHEN 'read' THEN p.data ->> '$.state.input.filePath' LIKE '%SKILL.md'
+                   WHEN 'bash' THEN p.data ->> '$.state.input.command' LIKE '%SKILL.md%'
+               END END
     ORDER BY p.rowid
 "#;
 
@@ -89,12 +107,23 @@ pub(super) fn read(
     };
     let mut statement = db.prepare(sql)?;
     let mut rows = statement.query([after, through])?;
-    let mut records = Vec::new();
-    let mut positions = HashMap::new();
+    let mut records: Vec<Record> = Vec::new();
+    let mut positions: HashMap<String, usize> = HashMap::new();
     while let Some(row) = rows.next()? {
-        for record in parse(row, source).unwrap_or_default() {
+        for mut record in parse(row, source).unwrap_or_default() {
+            // A bounded scan can contain thousands of unrelated shell calls.
+            // Decode session handles only for actual Skill events.
+            if let Some(provider) = record.engine.as_deref() {
+                record.provider_session = provider_session(text(row, 15), provider);
+            }
             if let Some(index) = positions.get(&record.key).copied() {
-                records[index] = record;
+                let test = record.kind == "test" || records[index].kind == "test";
+                if record.at >= records[index].at {
+                    records[index] = record;
+                }
+                if test {
+                    records[index].kind = "test";
+                }
             } else {
                 positions.insert(record.key.clone(), records.len());
                 records.push(record);
@@ -124,6 +153,7 @@ fn parse(row: &Row<'_>, source: Source) -> Option<Vec<Record>> {
     let mut record = Record {
         key: format!("{}:{session}{call}", session.len()),
         call: call.to_owned(),
+        provider_session: (!matches!(source, Source::Orca)).then(|| session.to_owned()),
         name: String::new(),
         at,
         engine: None,
@@ -177,14 +207,14 @@ fn parse(row: &Row<'_>, source: Source) -> Option<Vec<Record>> {
                 }
                 Source::OpenCode => {
                     if let Some(dir) = text(row, 8) {
-                        record.origin = checked_origin(dir, &record.name)?;
+                        record.origin = loaded_origin(&record, dir)?;
                     }
                 }
                 Source::Codex => return None,
             }
-            if test {
-                record.kind = "test";
-            }
+        }
+        if test {
+            record.kind = "test";
         }
         return Some(vec![record]);
     }
@@ -211,6 +241,28 @@ fn parse(row: &Row<'_>, source: Source) -> Option<Vec<Record>> {
         _ => return None,
     };
     Some(read_records(record, paths, test))
+}
+
+// Reconnects can repeat the same handle. A switch or an incomplete chain
+// cannot establish which native session produced a historical journal item.
+fn provider_session(chain: Option<&str>, provider: &str) -> Option<String> {
+    let handles = serde_json::from_str::<Vec<serde_json::Value>>(chain?).ok()?;
+    let mut native = None;
+    for entry in &handles {
+        let handle = entry.get("handle")?;
+        if handle.get("agent")?.as_str()? != provider {
+            return None;
+        }
+        let id = handle.get("nativeId")?.as_str()?;
+        if id.is_empty() || id.len() > 512 || id.contains('\0') || id.trim() != id {
+            return None;
+        }
+        if native.is_some_and(|previous| previous != id) {
+            return None;
+        }
+        native = Some(id);
+    }
+    native.map(str::to_owned)
 }
 
 fn structured_reads(row: &Row<'_>, record: Record, test: bool) -> Option<Vec<Record>> {
@@ -266,6 +318,7 @@ fn read_records<'a>(
         records.push(Record {
             key,
             call: record.call.clone(),
+            provider_session: record.provider_session.clone(),
             name: slug.to_owned(),
             at: record.at,
             engine: record.engine.clone(),
@@ -327,12 +380,62 @@ fn checked_origin(path: &str, slug: &str) -> Option<&'static str> {
     Some(origin(path, slug))
 }
 
+fn loaded_origin(record: &Record, path: &str) -> Option<&'static str> {
+    let source = checked_origin(path, &record.name)?;
+    if source == "native" {
+        let decoded = urlencoding::decode(path).ok()?;
+        if let (Some(launch), Some(loaded)) = (
+            super::bot_folder(record.directory.as_deref()),
+            super::bot_folder(Some(decoded.as_ref())),
+        ) {
+            if !launch.eq_ignore_ascii_case(&loaded) {
+                return None;
+            }
+        }
+    }
+    Some(source)
+}
+
 fn markers(record: &mut Record, output: &str) -> Option<()> {
     let decoded = output
         .starts_with('"')
         .then(|| serde_json::from_str::<String>(output).ok())
         .flatten();
     let output = decoded.as_deref().unwrap_or(output);
+    // OpenCode puts the base directory in the footer immediately before its
+    // file list. Restrict this lookup to the named, closed tool envelope.
+    if let Some(header) = output
+        .lines()
+        .next()
+        .filter(|line| line.starts_with("<skill_content "))
+    {
+        if header != format!("<skill_content name=\"{}\">", record.name) {
+            return None;
+        }
+        let Some(content) = output.trim_end().strip_suffix("</skill_content>") else {
+            return Some(());
+        };
+        let Some((before, files)) = content.rsplit_once("\n<skill_files>") else {
+            return Some(());
+        };
+        if !files.trim_end().ends_with("</skill_files>") {
+            return Some(());
+        }
+        let mut footer = before.trim_end().lines().rev();
+        if !footer.next().is_some_and(|line| {
+            line.starts_with("Relative paths ")
+                && line.ends_with("relative to this base directory.")
+        }) {
+            return Some(());
+        }
+        if let Some(path) = footer
+            .next()
+            .and_then(|line| line.strip_prefix("Base directory for this skill: "))
+        {
+            record.origin = loaded_origin(record, path)?;
+        }
+        return Some(());
+    }
     let mut in_header = true;
     let last = output.trim_end().lines().next_back();
     for (index, line) in output.lines().enumerate() {
@@ -367,18 +470,7 @@ fn markers(record: &mut Record, output: &str) -> Option<()> {
             .strip_prefix("Base directory for this skill: ")
             .filter(|_| (in_header && index < 16) || last == Some(line.trim_end()))
         {
-            let source = checked_origin(path, &record.name)?;
-            if source == "native" {
-                let decoded = urlencoding::decode(path).ok()?;
-                if let (Some(launch), Some(loaded)) = (
-                    super::bot_folder(record.directory.as_deref()),
-                    super::bot_folder(Some(decoded.as_ref())),
-                ) {
-                    if !launch.eq_ignore_ascii_case(&loaded) {
-                        return None;
-                    }
-                }
-            }
+            let source = loaded_origin(record, path)?;
             if source != "unknown" {
                 record.origin = source;
                 break;

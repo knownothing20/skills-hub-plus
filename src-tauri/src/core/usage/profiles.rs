@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, Metadata};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
@@ -19,6 +19,7 @@ const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CALLS: usize = 4096;
 const MAX_LINE: usize = 1024 * 1024;
+const ANCHOR_BYTES: usize = 4096;
 
 pub(super) fn collect(
     local: &Path,
@@ -48,17 +49,26 @@ pub(super) fn collect(
         scan.discover(local, rule);
         let transaction = cache.transaction()?;
         let mut seen = BTreeMap::new();
+        let mut results = BTreeMap::new();
         let mut counts = BTreeMap::new();
         let mut recognized = false;
         let mut remaining = MAX_BYTES;
         'files: for file in &scan.files {
             let result = requests(&transaction, app, file, &mut remaining);
-            let Ok((known, requests)) = result else {
+            let Ok(index) = result else {
                 scan.truncated = true;
                 continue;
             };
-            recognized |= known;
-            for (digest, evidence) in requests {
+            recognized |= index.known;
+            scan.truncated |= index.partial;
+            for (digest, outcome) in index.results {
+                if results.len() == MAX_CALLS && !results.contains_key(&digest) {
+                    scan.truncated = true;
+                    break 'files;
+                }
+                add_result(&mut results, digest, outcome);
+            }
+            for (digest, evidence) in index.requests {
                 if let Some((_, prior)) = seen.get_mut(&digest) {
                     merge(prior, evidence);
                     continue;
@@ -79,8 +89,11 @@ pub(super) fn collect(
         )?;
         transaction.commit()?;
         let mut oldest_at = None;
-        for (account, evidence) in seen.into_values() {
-            let Some(at) = evidence.at.filter(|at| *at <= now) else {
+        for (digest, (account, evidence)) in seen {
+            let outcome = results.get(&digest).and_then(|result| *result);
+            let Some((at, failed, test)) =
+                outcome.filter(|(at, _, _)| !evidence.conflict && *at <= now)
+            else {
                 *counts.entry((account, evidence.name)).or_default() += 1;
                 continue;
             };
@@ -92,7 +105,9 @@ pub(super) fn collect(
                 bot: None,
                 account: Some(account),
                 at,
-                kind: if evidence.failed {
+                kind: if test || evidence.test {
+                    "test"
+                } else if failed {
                     "failed"
                 } else if evidence.load {
                     "loaded"
@@ -116,6 +131,7 @@ pub(super) fn collect(
         );
         sources.push(UsageSource {
             app: app.to_owned(),
+            mirrored: 0,
             state: if recognized {
                 "partial"
             } else if scan.files.is_empty() || scan.truncated {
@@ -246,35 +262,50 @@ impl Scan {
 struct Evidence {
     name: String,
     load: bool,
-    at: Option<i64>,
-    failed: bool,
+    test: bool,
     conflict: bool,
 }
 
 type Requests = BTreeMap<String, Evidence>;
+// A conflicting result stays ambiguous even if a later mirror repeats one outcome.
+type Outcome = (i64, bool, bool);
+type Results = BTreeMap<String, Option<Outcome>>;
 
-// Mirrors can contain only the request. Prefer a matching completion, but
-// never choose between contradictory outcomes or different targets.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct FileIndex {
+    known: bool,
+    partial: bool,
+    requests: Requests,
+    results: Results,
+    // Only complete JSONL boundaries can be resumed. Never retain raw log bytes.
+    anchor: Option<String>,
+}
+
+fn add_result(results: &mut Results, key: String, outcome: Option<Outcome>) {
+    results
+        .entry(key)
+        .and_modify(|prior| {
+            *prior = match (*prior, outcome) {
+                (Some((a, failed, test)), Some((b, other_failed, other_test)))
+                    if a == b && failed == other_failed =>
+                {
+                    Some((a, failed, test || other_test))
+                }
+                _ => None,
+            };
+        })
+        .or_insert(outcome);
+}
+
 fn merge(prior: &mut Evidence, next: Evidence) {
-    if prior.conflict
-        || next.conflict
-        || prior.name != next.name
-        || prior.load != next.load
-        || (prior.at.is_some()
-            && next.at.is_some()
-            && (prior.at != next.at || prior.failed != next.failed))
-    {
-        prior.conflict = true;
-        prior.at = None;
-    } else if prior.at.is_none() {
-        *prior = next;
-    }
+    prior.test |= next.test;
+    prior.conflict |= next.conflict || prior.name != next.name || prior.load != next.load;
 }
 
 fn stamp(meta: &Metadata) -> Result<String> {
     let time = meta.modified()?.duration_since(std::time::UNIX_EPOCH)?;
-    // Reparse unchanged files cached by the string-only request parser.
-    Ok(format!("v2:{}:{}", meta.len(), time.as_nanos()))
+    // v3 preserves results separately so a mirror can contain only a completion.
+    Ok(format!("v3:{}:{}", meta.len(), time.as_nanos()))
 }
 
 fn requests(
@@ -282,22 +313,36 @@ fn requests(
     app: &str,
     log: &LogFile,
     remaining: &mut u64,
-) -> Result<(bool, Requests)> {
+) -> Result<FileIndex> {
     let meta = fs::symlink_metadata(&log.path)?;
     anyhow::ensure!(meta.is_file() && !redirected(&meta));
     let fingerprint = stamp(&meta)?;
     let key = Sha256::digest(log.path.as_os_str().as_encoded_bytes());
     let cached = cache
         .query_row(
-            "SELECT recognized, requests FROM profile_files WHERE digest=?1 AND stamp=?2",
-            params![&key[..], fingerprint],
-            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, String>(1)?)),
+            "SELECT stamp, requests FROM profile_files WHERE digest=?1 AND app=?2",
+            params![&key[..], app],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
         .optional()?;
-    if let Some((known, data)) = cached {
-        return Ok((known, serde_json::from_str(&data)?));
+    let mut previous = None;
+    if let Some((stamp, data)) = cached {
+        if let Some((length, _)) = stamp.strip_prefix("v3:").and_then(|s| s.split_once(':')) {
+            if let Ok(index) = serde_json::from_str::<FileIndex>(&data) {
+                if stamp == fingerprint {
+                    return Ok(index);
+                }
+                if let Ok(length) = length.parse::<u64>() {
+                    if length >= ANCHOR_BYTES as u64
+                        && length < meta.len()
+                        && index.anchor.is_some()
+                    {
+                        previous = Some((length, index));
+                    }
+                }
+            }
+        }
     }
-    anyhow::ensure!(meta.len() <= MAX_FILE_BYTES && meta.len() <= *remaining);
     let mut options = fs::File::options();
     options.read(true);
     #[cfg(windows)]
@@ -309,48 +354,82 @@ fn requests(
     let mut file = options.open(&log.path)?;
     let opened = file.metadata()?;
     anyhow::ensure!(opened.is_file() && !redirected(&opened) && stamp(&opened)? == fingerprint);
-    *remaining -= meta.len();
+    let mut index = FileIndex::default();
+    let mut offset = 0;
+    let mut anchor = [0; ANCHOR_BYTES];
+    if let Some((length, prior)) = previous {
+        anyhow::ensure!(*remaining >= ANCHOR_BYTES as u64);
+        *remaining -= ANCHOR_BYTES as u64;
+        file.seek(SeekFrom::Start(length - ANCHOR_BYTES as u64))?;
+        file.read_exact(&mut anchor)?;
+        if prior.anchor.as_deref() == Some(hex::encode(Sha256::digest(anchor)).as_str()) {
+            offset = length;
+            index = prior;
+        }
+    }
+    let tail_only = meta.len() - offset > MAX_FILE_BYTES;
+    if tail_only {
+        offset = meta.len() - MAX_FILE_BYTES;
+        index = FileIndex {
+            partial: true,
+            ..FileIndex::default()
+        };
+    }
+    let length = meta.len() - offset;
+    anyhow::ensure!(length <= *remaining);
+    *remaining -= length;
+    file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::new();
-    (&mut file).take(meta.len()).read_to_end(&mut bytes)?;
-    anyhow::ensure!(bytes.len() as u64 == meta.len() && stamp(&file.metadata()?)? == fingerprint);
-    let (known, requests) = parse(log, &bytes)?;
+    (&mut file).take(length).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() as u64 == length && stamp(&file.metadata()?)? == fingerprint);
+    let start = if tail_only {
+        bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(bytes.len(), |pos| pos + 1)
+    } else {
+        0
+    };
+    parse(log, &bytes[start..], &mut index)?;
+    index.anchor = if bytes.ends_with(b"\n") && meta.len() >= ANCHOR_BYTES as u64 {
+        if bytes.len() >= ANCHOR_BYTES {
+            anchor.copy_from_slice(&bytes[bytes.len() - ANCHOR_BYTES..]);
+        } else {
+            anchor.copy_within(bytes.len().., 0);
+            anchor[ANCHOR_BYTES - bytes.len()..].copy_from_slice(&bytes);
+        }
+        Some(hex::encode(Sha256::digest(anchor)))
+    } else {
+        None
+    };
     cache.execute(
         "INSERT OR REPLACE INTO profile_files VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             &key[..],
             app,
             fingerprint,
-            known,
-            serde_json::to_string(&requests)?
+            index.known,
+            serde_json::to_string(&index)?
         ],
     )?;
-    Ok((known, requests))
+    Ok(index)
 }
 
-fn parse(log: &LogFile, bytes: &[u8]) -> Result<(bool, Requests)> {
-    let mut known = false;
-    let mut requests = Requests::new();
+fn parse(log: &LogFile, bytes: &[u8], index: &mut FileIndex) -> Result<()> {
     for line in bytes.split(|byte| *byte == b'\n') {
-        anyhow::ensure!(line.len() <= MAX_LINE);
+        if line.len() > MAX_LINE {
+            index.partial = true;
+            continue;
+        }
         let Ok(record) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
         if record["role"] == "tool" {
-            if let Some(key) = call_key(log, &record["tool_call_id"]) {
-                if let Some(request) = requests.get_mut(&key) {
-                    if let Some((at, failed)) = completion(&record) {
-                        merge(
-                            request,
-                            Evidence {
-                                name: request.name.clone(),
-                                load: request.load,
-                                at: Some(at),
-                                failed,
-                                conflict: false,
-                            },
-                        );
-                    }
-                }
+            if let (Some(key), Some(outcome)) =
+                (call_key(log, &record["tool_call_id"]), completion(&record))
+            {
+                add_result(&mut index.results, key, Some(outcome));
+                anyhow::ensure!(index.results.len() <= MAX_CALLS);
             }
             continue;
         }
@@ -360,7 +439,7 @@ fn parse(log: &LogFile, bytes: &[u8]) -> Result<(bool, Requests)> {
         let Some(calls) = record["tool_calls"].as_array() else {
             continue;
         };
-        known = true;
+        index.known = true;
         for call in calls {
             let function = &call["function"];
             if call["type"] != "function" {
@@ -395,11 +474,10 @@ fn parse(log: &LogFile, bytes: &[u8]) -> Result<(bool, Requests)> {
             let evidence = Evidence {
                 name,
                 load,
-                at: None,
-                failed: false,
+                test: marked_test(&record) || marked_test(call),
                 conflict: false,
             };
-            match requests.entry(key) {
+            match index.requests.entry(key) {
                 std::collections::btree_map::Entry::Occupied(mut entry) => {
                     merge(entry.get_mut(), evidence)
                 }
@@ -407,10 +485,10 @@ fn parse(log: &LogFile, bytes: &[u8]) -> Result<(bool, Requests)> {
                     entry.insert(evidence);
                 }
             }
-            anyhow::ensure!(requests.len() <= MAX_CALLS);
+            anyhow::ensure!(index.requests.len() <= MAX_CALLS);
         }
     }
-    Ok((known, requests))
+    Ok(())
 }
 
 fn call_key(log: &LogFile, value: &Value) -> Option<String> {
@@ -424,7 +502,11 @@ fn call_key(log: &LogFile, value: &Value) -> Option<String> {
     Some(hex::encode(hash.finalize()))
 }
 
-fn completion(record: &Value) -> Option<(i64, bool)> {
+fn marked_test(record: &Value) -> bool {
+    record["isTest"] == true || record["test"] == true
+}
+
+fn completion(record: &Value) -> Option<Outcome> {
     let time = record["timestamp"].as_i64()?;
     let at = match time {
         946684800..=9999999999 => time * 1000,
@@ -447,7 +529,7 @@ fn completion(record: &Value) -> Option<(i64, bool)> {
     {
         return None;
     }
-    Some((at, failed))
+    Some((at, failed, marked_test(record)))
 }
 
 fn skill_name(skills: &Path, path: &str) -> Option<String> {

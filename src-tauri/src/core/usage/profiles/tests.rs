@@ -97,6 +97,28 @@ fn object_arguments_and_dated_completions_are_scoped_to_the_requesting_profile()
 }
 
 #[test]
+fn profile_tests_are_never_promoted_to_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().canonicalize().unwrap();
+    let log = fixture(&local, "Doubao Work", "Default", "a");
+    let mut load = request(&log.skills.join("sample/SKILL.md"), "one");
+    load["function"]["name"] = json!("load_skill");
+    let mut test = load.clone();
+    test["isTest"] = json!(true);
+    let result = json!({"role":"tool","tool_call_id":"one","timestamp":1700000000,"success":true});
+    fs::write(
+        &log.path,
+        format!("{}\n{}\n{result}", line(&[load]), line(&[test])),
+    )
+    .unwrap();
+    let mut cache = Connection::open_in_memory().unwrap();
+    let (_, hints, events) = collect(&local, &mut cache).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "test");
+    assert!(hints.is_empty());
+}
+
+#[test]
 fn old_cache_and_conflicting_completions_cannot_promote_a_request() {
     let dir = tempfile::tempdir().unwrap();
     let local = dir.path().canonicalize().unwrap();
@@ -194,7 +216,7 @@ fn extracts_only_requested_user_skills_in_the_same_account() {
     assert_eq!(
         requests(&cache, "Doubao Work", &first, &mut remaining)
             .unwrap()
-            .1
+            .requests
             .len(),
         1
     );
@@ -238,6 +260,95 @@ fn unsupported_and_oversized_logs_do_not_block_other_sources() {
     assert_eq!(sources[1].state, "partial");
     assert!(events.is_empty());
     assert_eq!(hints.len(), 1);
+}
+
+#[test]
+fn cross_file_results_match_only_the_same_profile_and_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().canonicalize().unwrap();
+    let first = fixture(&local, "Doubao Work", "Profile 4", "b");
+    let mirror = fixture(&local, "Doubao Work", "Profile 4", "a");
+    let other = fixture(&local, "Doubao Work", "Profile 5", "a");
+    for log in [&first, &other] {
+        fs::write(
+            &log.path,
+            line(&[request(&log.skills.join("sample/SKILL.md"), "one")]),
+        )
+        .unwrap();
+    }
+    let outcome = json!({"role":"tool","tool_call_id":"one","timestamp":1700000000,"success":true});
+    fs::write(&mirror.path, outcome.to_string()).unwrap();
+    let mut cache = Connection::open_in_memory().unwrap();
+    for _ in 0..2 {
+        let (_, hints, events) = collect(&local, &mut cache).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].account.as_deref(), Some("Profile 4"));
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].account, "Profile 5");
+    }
+    let mut conflicting = outcome.clone();
+    conflicting["success"] = json!(false);
+    fs::write(&mirror.path, format!("{outcome}\n{conflicting}")).unwrap();
+    let (_, hints, events) = collect(&local, &mut cache).unwrap();
+    assert!(events.is_empty());
+    assert_eq!(hints.len(), 2);
+    fs::remove_file(&mirror.path).unwrap();
+    assert!(collect(&local, &mut cache).unwrap().2.is_empty());
+}
+
+#[test]
+fn append_resumes_at_a_verified_boundary_and_rewrites_discard_old_calls() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().canonicalize().unwrap();
+    let log = fixture(&local, "Doubao", "Default", "a");
+    let call = request(&log.skills.join("sample/SKILL.md"), "one");
+    let prefix = format!("{}\n{}\n", " ".repeat(ANCHOR_BYTES), line(&[call]));
+    fs::write(&log.path, &prefix).unwrap();
+    let mut cache = Connection::open_in_memory().unwrap();
+    assert_eq!(collect(&local, &mut cache).unwrap().1.len(), 1);
+    let result = json!({"role":"tool","tool_call_id":"one","timestamp":1700000000,"success":true});
+    let mut file = fs::OpenOptions::new().append(true).open(&log.path).unwrap();
+    writeln!(file, "{result}").unwrap();
+    drop(file);
+    let mut remaining = ANCHOR_BYTES as u64 + result.to_string().len() as u64 + 1;
+    let index = requests(&cache, "Doubao", &log, &mut remaining).unwrap();
+    assert_eq!(remaining, 0);
+    assert_eq!(index.requests.len(), 1);
+    assert_eq!(collect(&local, &mut cache).unwrap().2.len(), 1);
+    fs::write(
+        &log.path,
+        format!("{}\n{result}\n", " ".repeat(prefix.len() + ANCHOR_BYTES)),
+    )
+    .unwrap();
+    let (_, hints, events) = collect(&local, &mut cache).unwrap();
+    assert!(events.is_empty() && hints.is_empty());
+}
+
+#[test]
+fn oversized_logs_keep_only_complete_tail_records_and_report_partial_coverage() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().canonicalize().unwrap();
+    let log = fixture(&local, "Doubao", "Default", "a");
+    let mut file = fs::File::create(&log.path).unwrap();
+    file.set_len(MAX_FILE_BYTES).unwrap();
+    file.seek(SeekFrom::End(0)).unwrap();
+    writeln!(file, "\n{}", " ".repeat(MAX_LINE + 1)).unwrap();
+    writeln!(
+        file,
+        "\n{}",
+        line(&[request(&log.skills.join("sample/SKILL.md"), "one")])
+    )
+    .unwrap();
+    drop(file);
+    let mut cache = Connection::open_in_memory().unwrap();
+    for _ in 0..2 {
+        let (sources, hints, events) = collect(&local, &mut cache).unwrap();
+        assert!(sources[1].has_more);
+        assert_eq!(hints.len(), 1);
+        assert!(events.is_empty());
+    }
 }
 
 #[cfg(unix)]

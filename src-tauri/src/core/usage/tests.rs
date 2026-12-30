@@ -4,6 +4,143 @@ use serde_json::json;
 const NOW: i64 = 1_800_000_000_000;
 
 #[test]
+fn host_name_and_id_aliases_survive_engine_changes_without_double_counting() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("history.sqlite");
+    let db = Connection::open(&path)?;
+    db.execute_batch(r#"
+        CREATE TABLE journal_items(session_id, kind, payload_json, output_blob);
+        CREATE TABLE agent_session_records(session_id PRIMARY KEY,record_json);
+        INSERT INTO agent_session_records VALUES('s','{"provider":"opencode2","launchDirectory":"/w/.orca/bots/a","providerHandleChain":[{"handle":{"agent":"opencode2","nativeId":"current"}}]}');
+        CREATE TABLE session(id PRIMARY KEY,directory);
+        INSERT INTO session VALUES('prior','/w/.orca/bots/a/projects');
+        CREATE TABLE part(session_id,time_created,time_updated,data);
+        CREATE TABLE thread_items(thread_id,item_id,created_at_ms,started_at_ms,completed_at_ms,item_type,item_json);
+    "#)?;
+    let call = "long-call-id-for-history";
+    for input in [
+        json!({"name":"draft"}),
+        json!({"name":"draft","id":"another"}),
+        json!({"name":"draft","id":false}),
+    ] {
+        let data = json!({"observedAt":NOW-100,"body":{"name":"skill","state":"completed","input":input,"callId":if input.get("id").is_some() {"invalid"} else {call}}});
+        db.execute(
+            "INSERT INTO journal_items VALUES('s','tool-call',?1,NULL)",
+            [data.to_string()],
+        )?;
+    }
+    let engine = json!({"type":"tool","tool":"skill","callID":call,"state":{"status":"completed","input":{"name":"draft"}}});
+    db.execute(
+        "INSERT INTO part VALUES('prior',?1,?1,?2)",
+        params![NOW - 570, engine.to_string()],
+    )?;
+    db.execute_batch(r#"
+        INSERT INTO journal_items VALUES('s','tool-call','{"observedAt":1799999999800,"body":{"name":"read","state":"completed","input":{"path":"/w/skills/demo/SKILL.md"},"callId":"another-long-call-id"}}',NULL);
+        INSERT INTO thread_items VALUES('old-thread','another-long-call-id',1799999999600,NULL,NULL,'fileRead','{"status":"completed","cwd":"/w/.orca/bots/a","path":"/w/skills/demo/SKILL.md"}');
+    "#)?;
+    let paths = [
+        (Source::Codex, path.clone()),
+        (Source::OpenCode, path.clone()),
+        (Source::Orca, path),
+    ];
+    let mut cache = Connection::open_in_memory()?;
+    initialize(&cache)?;
+    for _ in 0..2 {
+        let result = gather(&mut cache, &paths, false, NOW)?;
+        assert_eq!(result.events.len(), 2);
+        assert!(result.events.iter().all(|e| e.app == "Orca"));
+        assert!(result
+            .events
+            .iter()
+            .any(|e| e.name == "draft" && e.kind == "loaded"));
+        assert!(result
+            .events
+            .iter()
+            .any(|e| e.kind == "read" && e.engine.as_deref() == Some("codex")));
+        assert_eq!(result.sources.iter().map(|s| s.mirrored).sum::<usize>(), 2);
+        let wire = serde_json::to_string(&result)?;
+        assert!(!wire.contains(call) && !wire.contains("old-thread") && !wire.contains("current"));
+    }
+    Ok(())
+}
+
+#[test]
+fn backfilled_test_survives_an_unmarked_replay_and_preserves_the_latest_time() -> Result<()> {
+    let mut cache = Connection::open_in_memory()?;
+    initialize(&cache)?;
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(r#"
+        CREATE TABLE journal_items(session_id,kind,payload_json,output_blob);
+        CREATE TABLE agent_session_records(session_id PRIMARY KEY,record_json);
+        INSERT INTO journal_items(rowid,session_id,kind,payload_json) VALUES
+          (1,'s','tool-call','{"observedAt":1799999999800,"body":{"name":"skill","callId":"one","input":{"id":"demo"},"state":"completed","test":true}}'),
+          (4098,'s','tool-call','{"observedAt":1799999999900,"body":{"name":"skill","callId":"one","input":{"name":"demo"},"state":"completed"}}');
+        PRAGMA query_only=ON;
+    "#)?;
+    for mode in [
+        history::Mode::Recent,
+        history::Mode::Auto,
+        history::Mode::Recent,
+    ] {
+        update(&mut cache, &db, Source::Orca, mode, NOW)?;
+    }
+    let state: (String, i64) = cache.query_row("SELECT kind,at FROM events", [], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })?;
+    assert_eq!(state, ("test".to_owned(), NOW - 100));
+    Ok(())
+}
+
+#[test]
+fn matching_call_ids_require_consistent_identity_and_unambiguous_evidence() {
+    let make = |app: &str, bot: &str, kind: &str| UsageEvent {
+        app: app.into(),
+        engine: None,
+        name: "demo".into(),
+        bot: Some(bot.into()),
+        account: None,
+        at: NOW,
+        kind: kind.into(),
+        version: None,
+        origin: "unknown".into(),
+    };
+    let check = |rows: Vec<(UsageEvent, Vec<u8>)>| {
+        let mut matches = mirrors::Mirrors::default();
+        let mut result = UsageSnapshot {
+            generated_at: NOW,
+            sources: vec![],
+            events: vec![],
+            hints: vec![],
+        };
+        for (event, key) in rows {
+            matches.observe(&key, result.events.len(), &event);
+            result.events.push(event);
+        }
+        matches.combine(&mut result);
+        result.events
+    };
+    let host = || (make("Orca", "a", "loaded"), vec![1; 64]);
+    let peer = || (make("OpenCode", "a", "loaded"), vec![1; 64]);
+    assert_eq!(check(vec![host(), peer(), peer()]).len(), 3);
+    assert_eq!(check(vec![host(), host(), peer()]).len(), 3);
+    let mut different = peer();
+    different.1[32] = 2;
+    assert_eq!(check(vec![host(), different]).len(), 2);
+    let mut distant = peer();
+    distant.0.at -= 60_000;
+    assert_eq!(check(vec![host(), distant]).len(), 2);
+    for (bot, kind) in [("b", "loaded"), ("a", "failed"), ("a", "read")] {
+        assert_eq!(
+            check(vec![host(), (make("OpenCode", bot, kind), vec![1; 64])]).len(),
+            2
+        );
+    }
+    let combined = check(vec![host(), (make("OpenCode", "a", "test"), vec![1; 32])]);
+    assert_eq!(combined.len(), 1);
+    assert_eq!(combined[0].kind, "test");
+}
+
+#[test]
 fn automatic_history_uses_journal_time_and_stops_before_ancient_rows() -> Result<()> {
     let mut cache = Connection::open_in_memory()?;
     initialize(&cache)?;

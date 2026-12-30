@@ -63,6 +63,7 @@ fn orca_uses_terminal_calls_and_explicit_source_markers() {
     assert_eq!(events[0].version.as_deref(), Some("1.10.0"));
     assert_eq!(events[0].origin, "native");
     assert_eq!(events[0].engine.as_deref(), Some("opencode2"));
+    assert_eq!(events[0].provider_session, None);
     assert_eq!(events[0].directory.as_deref(), Some("/work"));
     assert_eq!(events[1].kind, "failed");
     assert_eq!(events[1].version, None);
@@ -116,6 +117,8 @@ fn opencode_distinguishes_reads_failures_and_orca_overlap() {
     let events = read(&db, Source::OpenCode, 0, 5).unwrap();
     assert_eq!(events.len(), 4);
     assert_eq!(events[3].name, "sample");
+    assert_eq!(events[0].provider_session.as_deref(), Some("s"));
+    assert_eq!(events[3].provider_session.as_deref(), Some("bot"));
     assert_ne!(events[0].key, events[3].key);
     assert_eq!(events[0].at, 200);
     assert_eq!(events[0].origin, "global");
@@ -286,8 +289,110 @@ fn codex_structured_reads_and_chains_do_not_double_count() {
         ]
     );
     assert_eq!(events[0].call, events[1].call);
+    assert!(events
+        .iter()
+        .all(|e| e.provider_session.as_deref() == Some("s")));
     assert_ne!(events[0].key, events[1].key);
     assert_eq!(events[0].key, "1:sone");
+    assert_eq!(events[1].key, "1:sone:4:beta");
+}
+
+#[test]
+fn orca_only_links_unambiguous_native_sessions() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE journal_items(session_id, kind, payload_json, output_blob);
+         CREATE TABLE agent_session_records(session_id, record_json);",
+    )
+    .unwrap();
+    let handle = json!({"handle":{"agent":"opencode2","nativeId":"engine"}});
+    for (session, chain) in [
+        ("reconnect", json!([handle, handle])),
+        (
+            "different",
+            json!([handle,{"handle":{"agent":"opencode2","nativeId":"other"}}]),
+        ),
+        (
+            "switch",
+            json!([handle,{"handle":{"agent":"codex","nativeId":"engine"}}]),
+        ),
+        ("incomplete", json!([handle, {}])),
+        ("empty", json!([])),
+    ] {
+        let record = json!({"provider":"opencode2","providerHandleChain":chain});
+        db.execute(
+            "INSERT INTO agent_session_records VALUES (?1,?2)",
+            rusqlite::params![session, record.to_string()],
+        )
+        .unwrap();
+        let payload = json!({"observedAt":123,"body":{"name":"skill","callId":"same",
+            "state":"completed","input":{"id":"sample"}}});
+        db.execute(
+            "INSERT INTO journal_items VALUES (?1,'tool-call',?2,NULL)",
+            rusqlite::params![session, payload.to_string()],
+        )
+        .unwrap();
+    }
+    let events = read(&db, Source::Orca, 0, 5).unwrap();
+    assert_eq!(events.len(), 5);
+    assert_eq!(events[0].provider_session.as_deref(), Some("engine"));
+    assert!(events[1..].iter().all(|e| e.provider_session.is_none()));
+    assert_ne!(events[0].key, events[1].key);
+}
+
+#[test]
+fn orca_skill_envelope_uses_only_the_matching_footer() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE journal_items(session_id, kind, payload_json, output_blob);
+         CREATE TABLE agent_session_records(session_id, record_json);
+         INSERT INTO agent_session_records VALUES
+           ('s','{\"provider\":\"opencode2\",\"launchDirectory\":\"/home/test/.orca/bots/bot-2\"}');",
+    ).unwrap();
+    let envelope = concat!(
+        "<skill_content name=\"sample\">\n",
+        "Base directory for this skill: /home/test/.config/opencode/skills/sample\n",
+        "body\n",
+        "Base directory for this skill: /home/test/.orca/bots/bot-2/skills/sample\n",
+        "Relative paths are relative to this base directory.\n\n",
+        "<skill_files>\n<file>notes.md</file>\n</skill_files>\n</skill_content>"
+    );
+    for (call, output) in [
+        ("valid", envelope.to_owned()),
+        ("truncated", envelope.replace("</skill_content>", "")),
+        (
+            "wrong-skill",
+            envelope.replace("name=\"sample\"", "name=\"other\""),
+        ),
+        ("wrong-bot", envelope.replace("bot-2", "bot-3")),
+        (
+            "body-only",
+            envelope.replace(
+                "Base directory for this skill: /home/test/.orca/bots/bot-2/skills/sample",
+                "more body",
+            ),
+        ),
+    ] {
+        let payload = json!({"observedAt":123,"body":{"name":"skill","callId":call,
+            "state":"completed","input":{"id":"sample"},"output":{"head":output}}});
+        db.execute(
+            "INSERT INTO journal_items VALUES ('s','tool-call',?1,NULL)",
+            [payload.to_string()],
+        )
+        .unwrap();
+    }
+    let events = read(&db, Source::Orca, 0, 5).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .map(|e| (e.call.as_str(), e.origin))
+            .collect::<Vec<_>>(),
+        [
+            ("valid", "native"),
+            ("truncated", "unknown"),
+            ("body-only", "unknown")
+        ]
+    );
 }
 
 #[test]
@@ -305,7 +410,7 @@ fn orca_distinguishes_shell_read_and_skill_identity() {
         json!({"name":"skill","callId":"four","state":"completed","input":{"id":"sample"},"output":{"head":"Native entry: other 1.2.3 sha256=abc"}}),
         json!({"name":"skill","callId":"five","state":"completed","input":{"id":"sample"},"output":{"head":"Base directory for this skill: /work/skills/other"}}),
         json!({"name":"skill","callId":"six","state":"completed","input":{"id":"sample"},"test":true}),
-        json!({"name":"skill","callId":"six","state":"completed","input":{"id":"sample"},"test":true}),
+        json!({"name":"skill","callId":"six","state":"completed","input":{"id":"sample"}}),
     ] {
         db.execute(
             "INSERT INTO journal_items VALUES ('s','tool-call',?1,NULL)",

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.11.2] - 2026-12-30
+
+- Recognize Orca Skill calls that identify the Skill by name or ID. Match duplicate host and engine records for OpenCode and Codex, keeping distinct calls and ambiguous sessions separate.
+- Pair requests and results across files within the same profile and session. Explicit tests stay out of load rankings. Sources now shows observed evidence types and how many engine records were merged into Orca.
+- Filter unrelated commands before parsing and resume append-only profile logs at a checked boundary. Existing Codex history keeps its cursor.
+
 ## [2.11.1] - 2026-12-30
 
 - The dashboard, health bar and Skill details now count native bot copies consistently. A Skill assigned only to a bot with a healthy copy no longer appears as unsynced. Broken targets remain visible.

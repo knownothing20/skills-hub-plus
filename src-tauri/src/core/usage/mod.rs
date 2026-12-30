@@ -1,5 +1,6 @@
 //! Local usage index. History collection is independent of sync/watchers.
 mod history;
+mod mirrors;
 pub(crate) use history::resume;
 mod profiles;
 mod sources;
@@ -35,6 +36,7 @@ impl Source {
 struct Record {
     key: String,
     call: String,
+    provider_session: Option<String>,
     name: String,
     at: i64,
     engine: Option<String>,
@@ -55,6 +57,7 @@ pub(crate) struct UsageSnapshot {
 #[serde(rename_all = "camelCase")]
 struct UsageSource {
     app: String,
+    mirrored: usize,
     state: &'static str,
     oldest_at: Option<i64>,
     has_more: bool,
@@ -211,16 +214,22 @@ fn update(
     let prior = history::Coverage::load(cache, app)?;
     // Recheck v1 cursors with the new parsers, but retain the old snapshot
     // until a successful source read.
-    let reset = prev.is_some_and(|(_, hi)| hi > max || hi < floor || prior.is_none());
-    let (low, high) = prev.filter(|_| !reset).unwrap_or((max, max));
+    let reset = prev.is_some_and(|(_, hi)| hi > max || hi < floor);
+    let (low, high) = prev
+        .filter(|_| !reset && prior.is_some())
+        .unwrap_or((max, max));
     let gap = max - high > batch;
-    let first = prev.is_none() || reset;
+    let first = prev.is_none() || reset || prior.is_none();
     let auto = mode == history::Mode::Auto;
     let mut coverage = prior.filter(|_| !reset && !gap).unwrap_or_default();
     let mut next_low = if gap { max - batch } else { low.max(floor) };
     let fill = first || mode == history::Mode::Manual || (auto && coverage.needs_work(now));
     if !gap && fill && !coverage.capped {
         next_low = (next_low - batch).max(floor);
+    }
+    if auto && !first && prev == Some((next_low, max)) {
+        coverage.more = next_low > floor;
+        return Ok(coverage);
     }
     // Foreground reads recheck recent calls that completed in place. Avoid
     // fetching the same tail for every historical batch.
@@ -253,25 +262,38 @@ fn update(
     }
     coverage.more = next_low > floor;
     let tx = cache.transaction()?;
-    if reset {
+    if reset || (first && max == 0) {
         tx.execute("DELETE FROM events WHERE app=?1", [app])?;
     }
+    let mut changed = false;
     {
         let mut save = tx.prepare(
             "INSERT INTO events(app,digest,name,at,kind,engine,bot,version,origin,call_digest)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
             ON CONFLICT(app,digest) DO UPDATE SET name=excluded.name, at=excluded.at,
-                kind=excluded.kind, engine=excluded.engine, bot=excluded.bot,
-                version=excluded.version, origin=excluded.origin
-            WHERE (name,at,kind,engine,bot,version,origin) IS NOT
-                (excluded.name,excluded.at,excluded.kind,excluded.engine,excluded.bot,excluded.version,excluded.origin)",
+                kind=CASE WHEN events.kind='test' THEN 'test' ELSE excluded.kind END,
+                engine=excluded.engine, bot=excluded.bot,
+                version=excluded.version, origin=excluded.origin, call_digest=excluded.call_digest
+            WHERE excluded.at >= events.at AND
+                (name,at,kind,engine,bot,version,origin,call_digest) IS NOT
+                (excluded.name,excluded.at,CASE WHEN events.kind='test' THEN 'test' ELSE excluded.kind END,
+                 excluded.engine,excluded.bot,excluded.version,excluded.origin,excluded.call_digest)",
         )?;
         for rec in records {
             if rec.at > now || rec.at < 946684800000 {
                 continue;
             }
             let key = Sha256::digest(rec.key.as_bytes());
-            save.execute(params![
+            // Backfill can encounter an earlier, explicitly marked copy
+            // after a later unmarked completion. Preserve the later metadata.
+            if rec.kind == "test" {
+                tx.execute(
+                    "UPDATE events SET kind='test' WHERE app=?1 AND digest=?2 AND at>?3 AND kind!='test'",
+                    params![app, &key[..], rec.at],
+                )?;
+            }
+            let identity = mirrors::identity(&rec);
+            changed |= save.execute(params![
                 app,
                 &key[..],
                 rec.name,
@@ -281,8 +303,8 @@ fn update(
                 bot_folder(rec.directory.as_deref()),
                 rec.version,
                 rec.origin,
-                &Sha256::digest(rec.call.as_bytes())[..]
-            ])?;
+                identity
+            ])? != 0;
         }
     }
     if prev != Some((next_low, max)) {
@@ -291,12 +313,14 @@ fn update(
             params![app, next_low, max],
         )?;
     }
-    let trimmed = tx.execute(
-        "DELETE FROM events WHERE app=?1 AND digest IN
+    if changed {
+        let trimmed = tx.execute(
+            "DELETE FROM events WHERE app=?1 AND digest IN
         (SELECT digest FROM events WHERE app=?1 ORDER BY at DESC LIMIT -1 OFFSET ?2)",
-        params![app, EVENT_LIMIT],
-    )?;
-    coverage.capped |= trimmed > 0;
+            params![app, EVENT_LIMIT],
+        )?;
+        coverage.capped |= trimmed > 0;
+    }
     coverage.save(&tx, app)?;
     tx.commit()?;
     Ok(coverage)
@@ -314,7 +338,14 @@ fn gather(
         events: vec![],
         hints: vec![],
     };
-    for (source, path) in paths {
+    let mut mirrors = mirrors::Mirrors::default();
+    // Keep the matching index proportional to host observations, not to
+    // every standalone editor read. Build it before visiting any provider.
+    for (source, path) in paths
+        .iter()
+        .filter(|(s, _)| matches!(s, Source::Orca))
+        .chain(paths.iter().filter(|(s, _)| !matches!(s, Source::Orca)))
+    {
         let (app, _, _) = source.spec();
         history::select_source(cache, app, path)?;
         let mode = if older {
@@ -329,19 +360,14 @@ fn gather(
             },
             Err(_) => ("unavailable", None),
         };
-        // Prefer host evidence when it describes the same provider call. Never
-        // discard unrelated OpenCode history just because its cwd is a Bot.
         let mut stmt = cache.prepare(
-            "SELECT name,at,kind,engine,bot,version,origin FROM events e
-            WHERE e.app=?1 AND NOT (e.app='OpenCode' AND e.bot IS NOT NULL AND EXISTS (
-                SELECT 1 FROM events host WHERE host.app='Orca' AND host.call_digest=e.call_digest
-                AND host.bot=e.bot AND host.name=e.name AND host.kind=e.kind
-                AND abs(host.at-e.at) < 60000))
+            "SELECT name,at,kind,engine,bot,version,origin,call_digest FROM events e
+            WHERE e.app=?1
             ORDER BY at DESC",
         )?;
-        let offset = result.events.len();
-        for event in stmt.query_map([app], |r| {
-            Ok(UsageEvent {
+        let mut rows = stmt.query([app])?;
+        while let Some(r) = rows.next()? {
+            let event = UsageEvent {
                 app: app.to_owned(),
                 name: r.get(0)?,
                 at: r.get(1)?,
@@ -351,20 +377,23 @@ fn gather(
                 account: None,
                 version: r.get(5)?,
                 origin: r.get(6)?,
-            })
-        })? {
-            result.events.push(event?);
+            };
+            if let Ok(key) = r.get_ref(7)?.as_blob() {
+                mirrors.observe(key, result.events.len(), &event);
+            }
+            result.events.push(event);
         }
-        let events = &result.events[offset..];
         result.sources.push(UsageSource {
             app: app.to_owned(),
+            mirrored: 0,
             state,
-            oldest_at: events.last().map(|e| e.at),
+            oldest_at: None,
             has_more: coverage.is_some_and(|c| c.more && !c.capped),
             scan_from: coverage.and_then(|c| c.from),
             history: coverage.map_or("paused", |c| c.label(now)),
         });
     }
+    mirrors.combine(&mut result);
     Ok(result)
 }
 
@@ -400,6 +429,7 @@ pub(crate) fn snapshot(path: &Path, older: bool) -> Result<UsageSnapshot> {
         } else {
             result.sources.push(UsageSource {
                 app: "Doubao".into(),
+                mirrored: 0,
                 state: "unavailable",
                 oldest_at: None,
                 has_more: false,

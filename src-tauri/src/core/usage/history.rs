@@ -23,12 +23,22 @@ pub(super) struct Coverage {
     pub(super) more: bool,
 }
 
+// Only re-index journals whose parser changed. In particular, a large Codex
+// journal keeps its existing cursors and gains session keys incrementally.
+fn coverage_key(app: &str) -> &str {
+    match app {
+        "Orca" => "Orca:v3",
+        "OpenCode" => "OpenCode:v3",
+        _ => app,
+    }
+}
+
 impl Coverage {
     pub(super) fn load(cache: &Connection, app: &str) -> Result<Option<Self>> {
         Ok(cache
             .query_row(
                 "SELECT scan_from,through_time,capped FROM history_v2 WHERE app=?1",
-                [app],
+                [coverage_key(app)],
                 |r| {
                     Ok(Self {
                         from: r.get(0)?,
@@ -46,7 +56,7 @@ impl Coverage {
             "INSERT INTO history_v2(app,scan_from,through_time,capped) VALUES (?1,?2,?3,?4)
              ON CONFLICT(app) DO UPDATE SET scan_from=?2,through_time=?3,capped=?4
              WHERE (scan_from,through_time,capped) IS NOT (?2,?3,?4)",
-            params![app, self.from, self.through, self.capped],
+            params![coverage_key(app), self.from, self.through, self.capped],
         )?;
         Ok(())
     }
@@ -109,7 +119,10 @@ pub(super) fn select_source(cache: &mut Connection, app: &str, path: &Path) -> R
     if !same {
         let tx = cache.transaction()?;
         tx.execute("DELETE FROM events WHERE app=?1", [app])?;
-        tx.execute("DELETE FROM history_v2 WHERE app=?1", [app])?;
+        tx.execute(
+            "DELETE FROM history_v2 WHERE app IN (?1,?2)",
+            params![app, coverage_key(app)],
+        )?;
         tx.execute(
             "INSERT OR REPLACE INTO progress(app,source) VALUES(?1,?2)",
             params![app, &identity[..]],

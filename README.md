@@ -4,7 +4,7 @@
 
 # Skills Hub Plus
 
-**v2.11.1** · 2026-12-30 · [Changelog](CHANGELOG.md) · [Usage statistics](#usage-statistics) · [Sync status](#sync-status)
+**v2.11.2** · 2026-12-30 · [Changelog](CHANGELOG.md) · [Usage statistics](#usage-statistics) · [Sync status](#sync-status)
 
 Skills Hub Plus is a Tauri and React desktop app. Manage Skills in one library, choose which tools, bots and accounts receive copies, and check local records to see which Skills actually loaded.
 
@@ -178,7 +178,11 @@ Open **Usage** under **Manage** to read recent local records. Choose a time rang
 - Successful explicit file reads in Codex, Orca and OpenCode are shown separately. Explicitly marked test events stay out of usage rankings. Unmarked tests may still be present. Doubao and Doubao Work profile requests lacking a verified outcome and time stay outside all dated totals.
 - All time covers the local records indexed so far. Each journal source retains up to 12,000 recent events. Missing or inaccessible records leave usage unknown. No Skill is disabled, distributed or deleted based on these counts.
 
-![Sources groups loads and reads by app and bot and shows how far each journal was scanned, using sample data](docs/assets/usage-sources-en.jpg)
+**Sources → Local record coverage** lists the types of evidence observed in the local index. **Merged** counts engine records attributed to Orca. The coverage table spans all dates, bots and accounts for the selected app. Use the table above it for filtered totals.
+
+The index matches host and engine records one to one using the call ID, Skill, time and available bot and session evidence. A name and timestamp alone cannot establish a match. Requests and results from separate account logs must belong to the same profile and session. Matching is conservative, so ambiguous records can remain separate.
+
+![Sources in 2.11.1 with sample data, before the evidence and merged columns were added](docs/assets/usage-sources-en.jpg)
 
 **If the count looks low**, compare **Scanned back to** with **Earliest record**. In the example, the Orca scan reached November 30 and its first matching event was on December 1. Check coverage before retiring a rarely used Skill.
 

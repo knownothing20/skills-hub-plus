@@ -12,6 +12,7 @@ export interface UsageEvent {
 
 export interface UsageSource {
   app: string
+  mirrored?: number
   state: 'ok' | 'unavailable' | 'partial' | 'unsupported'
   oldestAt: number | null
   hasMore: boolean

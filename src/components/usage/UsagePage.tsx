@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw, Search, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { groupUsage, loadTrend, summarizeUsage } from './statistics'
+import { groupUsage, loadTrend, sourceEvidence, summarizeUsage } from './statistics'
 import type { Period, SkillUsage, UsageFilters } from './statistics'
 import type { UsageSnapshot } from './types'
 import './usage.css'
@@ -101,6 +101,7 @@ export function UsagePage({ snapshot, loading, error, onRefresh, skills }: Usage
   const [limit, setLimit] = useState(pageSize)
   const summary = useMemo(() => snapshot && summarizeUsage(snapshot, skills, filters), [snapshot, skills, filters])
   const groups = useMemo(() => view === 'sources' && summary ? groupUsage(summary.ranked) : [], [summary, view])
+  const evidence = useMemo(() => view === 'sources' && snapshot ? sourceEvidence(snapshot) : null, [snapshot, view])
   const options = useMemo(() => {
     const apps = new Set(snapshot?.sources.map(source => source.app))
     const bots = new Set<string>()
@@ -237,13 +238,22 @@ export function UsagePage({ snapshot, loading, error, onRefresh, skills }: Usage
             {limit < groups.length && <button type="button" onClick={() => setLimit(limit + pageSize)}>{t('usage.showMore')}</button>}
           </div> : <p>{t('usage.noEvents')}</p>}
           <h2 className="usage-hints">{t('usage.coverageTitle')}</h2>
+          <p>{t('usage.evidenceHint')}</p>
           <div className="usage-table">
             <table>
-              <thead><tr><th>{t('usage.app')}</th><th>{t('usage.sources')}</th><th>{t('usage.scanFrom')}</th><th>{t('usage.oldest')}</th></tr></thead>
+              <thead><tr>
+                {(['app', 'sources', 'evidenceKinds', 'merged', 'scanFrom', 'oldest'] as const).map(key =>
+                  <th key={key}>{t('usage.' + key)}</th>)}
+              </tr></thead>
               <tbody>{summary.sources.map(source => (
                 <tr key={source.app}>
                   <td>{source.app}</td>
                   <td>{t('usage.' + (source.history && source.history !== 'paused' && source.history !== 'files' ? source.history : source.state))}</td>
+                  <td className="usage-origins">{(['loaded', 'failed', 'read', 'test', 'requests'] as const)
+                    .filter(kind => evidence?.get(source.app)?.has(kind))
+                    .map(kind => t('usage.' + (kind === 'requests' ? 'requestOnly' : kind)))
+                    .join(' · ') || '—'}</td>
+                  <td>{source.mirrored || '—'}</td>
                   <td>{source.history === 'files' ? t('usage.files') : date(source.scanFrom ?? null)}</td>
                   <td>{date(source.oldestAt)}</td>
                 </tr>

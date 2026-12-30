@@ -1,7 +1,7 @@
 {
   "name": "skills-hub",
   "private": true,
-  "version": "2.11.1",
+  "version": "2.11.2",
   "description": "A security-hardened desktop app for managing Agent Skills",
   "author": "mcncarl and Skills Hub contributors",
   "license": "MIT",
