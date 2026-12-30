@@ -2,10 +2,13 @@ import { useCallback, useMemo, useState } from 'react'
 import { getToolSyncState } from '../components/skills/skillSyncStatus'
 import type { ManagedSkill } from '../components/skills/types'
 
-export type SortByOption = 'updated' | 'name'
+import type { RecentUsage } from './useUsage'
+
+export type SortByOption = 'updated' | 'name' | 'lastUsed' | 'frequency' | 'leastRecent'
 export type ScopeFilterOption = 'all' | 'global' | 'project'
 
 export interface UseSkillFiltersOptions {
+  usage?: ReadonlyMap<string, RecentUsage>
   managedSkills: ManagedSkill[]
   getSkillScope: (skill: ManagedSkill) => 'global' | 'project'
   /** 有问题的技能名（断链、落后、母库落后、多版本），排序时置顶 */
@@ -38,6 +41,7 @@ export interface UseSkillFiltersReturn {
 }
 
 export function useSkillFilters({
+  usage,
   managedSkills,
   getSkillScope,
   problemSkillNames,
@@ -79,6 +83,13 @@ export function useSkillFilters({
       const aProblem = problemSkillNames?.has(a.name) ? 0 : 1
       const bProblem = problemSkillNames?.has(b.name) ? 0 : 1
       if (aProblem !== bProblem) return aProblem - bProblem
+      if (sortBy === 'lastUsed' || sortBy === 'frequency' || sortBy === 'leastRecent') {
+        const x = usage?.get(a.name)
+        const y = usage?.get(b.name)
+        if (!x || !y) return Number(Boolean(y)) - Number(Boolean(x))
+        if (sortBy === 'frequency') return y.count - x.count || y.last - x.last
+        return sortBy === 'lastUsed' ? y.last - x.last : x.last - y.last
+      }
       if (sortBy === 'name') {
         return a.name.localeCompare(b.name)
       }
@@ -92,6 +103,7 @@ export function useSkillFilters({
     })
     return sorted
   }, [
+    usage,
     getSkillScope,
     includeUntagged,
     managedSkills,

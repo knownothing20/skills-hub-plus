@@ -150,6 +150,16 @@ Open **Bot Management** or **Multi-account Management** from the library. Orca b
 
 The background service scans enabled tools, bots and accounts on startup, when discovery paths change and during periodic audits. Two stable observations are required. Identical public files under the same name share one library record. An existing record must also match its sync baseline. If a name is new and copies disagree, all copies stay local. With an established library version, only matching copies can join. Ignored sources, ambiguous ownership, unverified accounts and explicit withdrawals are respected. Private data stays in its original directory.
 
+## Usage statistics
+
+Open **Usage** under Management to read recent local records. Choose a time range, filter by app, Bot or account, and select a Skill to inspect its history. **Sources** shows coverage and separate account-level read requests without timestamps. Refresh reads another bounded batch. The three usage sorts in **My Skills** also request a recent snapshot.
+
+- Orca and OpenCode provide structured Skill tool events. A successful load says nothing about the eventual task result. Versions come from explicit entry metadata. Comparing past loads to today's version can surface legitimate historical differences.
+- Successful explicit Codex and OpenCode file reads are shown separately. Doubao and Doubao Work profile requests without timestamps stay outside all dated totals.
+- All time covers the local records indexed so far. Each journal source retains up to 4,000 recent events. Missing or inaccessible records leave usage unknown. No Skill is disabled, distributed or deleted based on these counts.
+
+Collection runs on demand without a background poller or changes to existing sessions. The in-memory SQLite index uses hashed event identifiers. It excludes messages, commands, raw paths and credentials. Closing the process clears the index.
+
 ## Reading the skill list
 
 Each row reads left to right: name & description → tag / scope badges → **origin

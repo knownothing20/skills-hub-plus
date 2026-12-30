@@ -1,7 +1,7 @@
 import { memo, type PointerEvent } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
-  Bot, Users, ChevronLeft,
+  Bot, Users, ChevronLeft, ChartNoAxesColumn,
   Compass,
   Layers3,
   Library,
@@ -14,7 +14,7 @@ import type { TFunction } from 'i18next'
 type ManagementTab = 'tags' | 'tools' | 'bots' | 'accounts'
 
 type SidebarProps = {
-  activeView: 'myskills' | 'explore' | 'detail' | 'settings' | 'manage' | 'library'
+  activeView: 'myskills' | 'explore' | 'detail' | 'settings' | 'manage' | 'library' | 'usage'
   managementTab: ManagementTab
   skillCount: number
   tagCount: number
@@ -24,7 +24,7 @@ type SidebarProps = {
   collapsed: boolean
   onToggleCollapsed: () => void
   onOpenSettings: () => void
-  onViewChange: (view: 'myskills' | 'explore' | 'manage' | 'library') => void
+  onViewChange: (view: 'myskills' | 'explore' | 'manage' | 'library' | 'usage') => void
   onManagementTabChange: (tab: ManagementTab) => void
   t: TFunction
 }
@@ -139,6 +139,10 @@ const Sidebar = ({
           {!collapsed && count !== undefined && <em>{count}</em>}
         </button>
       })}
+      <button type="button" className={activeView === 'usage' ? 'active' : ''}
+        onClick={() => onViewChange('usage')} title={t('usage.title')} aria-label={t('usage.title')}>
+        <ChartNoAxesColumn size={18} /><span>{t('usage.title')}</span>
+      </button>
     </nav>
 
     <div className="sidebar-spacer" />

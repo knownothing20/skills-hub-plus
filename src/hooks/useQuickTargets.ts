@@ -27,7 +27,7 @@ export function useQuickTargets(skills: ManagedSkill[], view: string, updateSkil
     setReading(false)
   }, [])
   useEffect(() => {
-    if (!isTauri) return
+    if (!isTauri || view === 'usage') return
     void refresh()
   }, [refresh, skills, view])
 

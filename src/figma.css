@@ -863,6 +863,7 @@
 .skill-updated-icon.is-created { color: var(--text-tertiary); opacity: .75; }
 .skill-updated-icon.is-updated { color: var(--accent-blue, #2563eb); opacity: .9; }
 .skill-updated-text { flex: 0 1 auto; min-width: 0; }
+.skill-usage-observed { display: block; font-size: 10px; color: var(--text-secondary); max-width: 13em; overflow: hidden; text-overflow: ellipsis; }
 .skill-card-footer { min-width: 0; min-height: 38px; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .skill-tools-block { min-width: 0; display: flex; align-items: center; gap: 8px; }
 .skill-tools-block > span { flex: 0 0 auto; color: var(--text-tertiary); font-size: 10px; }

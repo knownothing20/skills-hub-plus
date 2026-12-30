@@ -1,10 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpDown, Check, CheckSquare, ChevronDown, LayoutGrid, Layers, List, Merge, Radar, RefreshCw, Search, Tags } from 'lucide-react'
 import type { TFunction } from 'i18next'
+import type { SortByOption } from '../../hooks/useSkillFilters'
 import type { TagWithCountDto, ToolOptionWithCount } from './types'
 
 type FilterBarProps = {
-  sortBy: 'updated' | 'name'
+  sortBy: SortByOption
   searchQuery: string
   scopeFilter: 'all' | 'global' | 'project'
   toolFilter: string
@@ -26,7 +27,7 @@ type FilterBarProps = {
   scanLocalBusy?: boolean
   /** 扫描进度，用于把「正在扫描…」细化成「正在扫描 12/55…」 */
   scanProgress?: { stage: 'scanning' | 'hashing'; done: number; total: number } | null
-  onSortChange: (value: 'updated' | 'name') => void
+  onSortChange: (value: SortByOption) => void
   onSearchChange: (value: string) => void
   onScopeFilterChange: (value: 'all' | 'global' | 'project') => void
   onToolFilterChange: (value: string) => void
@@ -202,15 +203,17 @@ const FilterBar = ({
           </select>
         </button>
         <button className="btn btn-secondary sort-btn" type="button">
-          {sortBy === 'updated' ? t('sortUpdated') : t('sortName')}
+          {sortBy === 'updated' ? t('sortUpdated') : sortBy === 'name' ? t('sortName') : t('usage.' + sortBy)}
           <ArrowUpDown size={12} />
           <select
             aria-label={t('filterSort')}
             value={sortBy}
-            onChange={(event) => onSortChange(event.target.value as 'updated' | 'name')}
+            onChange={(event) => onSortChange(event.target.value as SortByOption)}
           >
             <option value="updated">{t('sortUpdated')}</option>
             <option value="name">{t('sortName')}</option>
+            {(['lastUsed', 'frequency', 'leastRecent'] as const).map(key =>
+              <option key={key} value={key}>{t('usage.' + key)}</option>)}
           </select>
         </button>
         <button

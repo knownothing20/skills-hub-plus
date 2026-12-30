@@ -18,6 +18,8 @@ pub mod skill_commands;
 pub mod stale_commands;
 pub mod sync_commands;
 pub mod tool_commands;
+mod usage_commands;
+pub(crate) use usage_commands::*;
 
 #[allow(unused_imports)]
 pub use auto_update_commands::*;

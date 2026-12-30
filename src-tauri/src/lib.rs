@@ -593,6 +593,7 @@ pub fn run() {
             commands::unregister_managed_folder,
             commands::list_managed_folders,
             commands::bot_overview,
+            commands::usage_snapshot,
             commands::bot_configure,
             commands::bot_sync,
             commands::orca_overview,

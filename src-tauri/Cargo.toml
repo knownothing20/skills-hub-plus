@@ -1,6 +1,6 @@
 [package]
 name = "skills-hub"
-version = "2.10.2"
+version = "2.11.0"
 description = "A security-hardened desktop app for managing Agent Skills"
 authors = ["mcncarl and Skills Hub contributors"]
 license = "MIT"
@@ -42,6 +42,7 @@ tauri-plugin-notification = "2"
 anyhow = "1.0"
 plist = "1.8"
 rusqlite = { version = "0.31", features = ["bundled"] }
+ruzstd = { version = "=0.8.2", default-features = false, features = ["std"] }
 dirs = "5.0"
 walkdir = "2.5"
 tempfile = "3"

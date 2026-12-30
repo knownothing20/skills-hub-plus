@@ -1,0 +1,347 @@
+//! Local, on-demand usage index. Never part of the sync/watcher lifecycle.
+mod profiles;
+mod sources;
+#[cfg(test)]
+mod tests;
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Clone, Copy)]
+enum Source {
+    Orca,
+    OpenCode,
+    Codex,
+}
+impl Source {
+    fn spec(self) -> (&'static str, &'static str, i64) {
+        match self {
+            Self::Orca => ("Orca", "journal_items", 4096),
+            Self::OpenCode => ("OpenCode", "part", 2048),
+            Self::Codex => ("Codex", "thread_items", 2048),
+        }
+    }
+}
+
+struct Record {
+    key: String,
+    call: String,
+    name: String,
+    at: i64,
+    engine: Option<String>,
+    directory: Option<String>,
+    kind: &'static str,
+    version: Option<String>,
+    origin: &'static str,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UsageSnapshot {
+    generated_at: i64,
+    sources: Vec<UsageSource>,
+    events: Vec<UsageEvent>,
+    hints: Vec<UsageHint>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UsageSource {
+    app: String,
+    state: &'static str,
+    oldest_at: Option<i64>,
+    has_more: bool,
+}
+#[derive(Serialize)]
+struct UsageHint {
+    app: String,
+    account: String,
+    name: String,
+    reads: u32,
+}
+#[derive(Serialize)]
+struct UsageEvent {
+    app: String,
+    engine: Option<String>,
+    name: String,
+    bot: Option<String>,
+    account: Option<String>,
+    at: i64,
+    kind: String,
+    version: Option<String>,
+    origin: String,
+}
+
+// Check the window and single-segment content size before decoder allocation,
+// then cap actual expansion. Unknown Orca wire formats give unknown metadata.
+fn decode_blob(bytes: &[u8]) -> Option<String> {
+    const MAX: u64 = 2 * 1024 * 1024;
+    let frame = bytes.strip_prefix(&[1])?;
+    let header = *frame.get(4)?;
+    if !frame.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) || !matches!(header & 0x1f, 0 | 4) {
+        return None;
+    }
+    let single = header & 32 != 0;
+    if !single && *frame.get(5)? > 88 {
+        return None;
+    }
+    let len = [usize::from(single), 2, 4, 8][(header >> 6) as usize];
+    let offset = if single { 5 } else { 6 };
+    let mut size = [0_u8; 8];
+    size[..len].copy_from_slice(frame.get(offset..offset + len)?);
+    if u64::from_le_bytes(size) > MAX {
+        return None;
+    }
+    let decoder = ruzstd::decoding::StreamingDecoder::new(frame).ok()?;
+    let mut text = String::new();
+    decoder.take(MAX + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= MAX).then_some(text)
+}
+
+fn bot_folder(directory: Option<&str>) -> Option<String> {
+    let path = directory?.replace('\\', "/");
+    let parts: Vec<_> = path.split('/').collect();
+    if parts.contains(&"..") {
+        return None;
+    }
+    let triple = parts
+        .windows(3)
+        .find(|p| p[0].eq_ignore_ascii_case(".orca") && p[1].eq_ignore_ascii_case("bots"))?;
+    let folder = triple[2];
+    (folder.len() <= 96
+        && !folder.is_empty()
+        && folder
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_'))
+    .then(|| folder.to_owned())
+}
+
+fn initialize(cache: &Connection) -> Result<()> {
+    cache.execute_batch(
+        "
+        PRAGMA temp_store=MEMORY;
+        PRAGMA trusted_schema=OFF;
+        PRAGMA cache_size=-1024;
+        CREATE TABLE IF NOT EXISTS progress(app TEXT PRIMARY KEY, low INTEGER, high INTEGER);
+        CREATE TABLE IF NOT EXISTS events(
+            app TEXT, digest BLOB, name TEXT, at INTEGER, kind TEXT, engine TEXT,
+            bot TEXT, version TEXT, origin TEXT, call_digest BLOB, PRIMARY KEY(app,digest)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS recent_events ON events(app,at DESC);
+        CREATE INDEX IF NOT EXISTS by_call ON events(app,call_digest);
+    ",
+    )?;
+    Ok(())
+}
+
+fn open_history(path: &Path) -> Result<Connection> {
+    ensure!(path.is_file(), "source missing");
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    db.busy_timeout(Duration::from_millis(40))?;
+    db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-1024;")?;
+    Ok(db)
+}
+
+const EVENT_LIMIT: i64 = 4000;
+
+fn update(
+    cache: &mut Connection,
+    db: &Connection,
+    source: Source,
+    older: bool,
+    now: i64,
+) -> Result<bool> {
+    let (app, table, batch) = source.spec();
+    // Table names are static. Separate queries use the implicit rowid index.
+    let boundary = |op: &str| -> rusqlite::Result<i64> {
+        db.query_row(
+            &format!("SELECT coalesce({op}(rowid),0) FROM {table}"),
+            [],
+            |r| r.get(0),
+        )
+    };
+    let floor = boundary("min")?.saturating_sub(1).max(0);
+    let max = boundary("max")?.max(0);
+    let prev: Option<(i64, i64)> = cache
+        .query_row("SELECT low,high FROM progress WHERE app=?1", [app], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    let reset = prev.is_some_and(|(_, hi)| hi > max || hi < floor);
+    let (low, high) = prev.filter(|_| !reset).unwrap_or((max, max));
+    // Recheck a short overlap for calls completed in place. Fill older ranges
+    // only on request, never by a timer. If a large gap appears, prioritize now.
+    let gap = max - high > batch;
+    let after = if gap {
+        max - batch
+    } else {
+        high.saturating_sub(96).max(floor)
+    };
+    let mut next_low = if gap { after } else { low.max(floor) };
+    let mut records = sources::read(db, source, after, max)?;
+    if !gap && (prev.is_none() || reset || older) && next_low > floor {
+        let through = next_low.min(after);
+        next_low = (next_low - batch).max(floor);
+        if through > next_low {
+            records.extend(sources::read(db, source, next_low, through)?);
+        }
+    }
+    let tx = cache.transaction()?;
+    if reset {
+        tx.execute("DELETE FROM events WHERE app=?1", [app])?;
+    }
+    {
+        let mut save = tx.prepare(
+            "INSERT OR REPLACE INTO events(app,digest,name,at,kind,engine,bot,version,origin,call_digest)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        )?;
+        for rec in records {
+            if rec.at > now || rec.at < 946684800000 {
+                continue;
+            }
+            let key = Sha256::digest(rec.key.as_bytes());
+            save.execute(params![
+                app,
+                &key[..],
+                rec.name,
+                rec.at,
+                rec.kind,
+                rec.engine,
+                bot_folder(rec.directory.as_deref()),
+                rec.version,
+                rec.origin,
+                &Sha256::digest(rec.call.as_bytes())[..]
+            ])?;
+        }
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO progress(app,low,high) VALUES(?1,?2,?3)",
+        params![app, next_low, max],
+    )?;
+    tx.execute(
+        "DELETE FROM events WHERE app=?1 AND digest IN
+        (SELECT digest FROM events WHERE app=?1 ORDER BY at DESC LIMIT -1 OFFSET ?2)",
+        params![app, EVENT_LIMIT],
+    )?;
+    tx.commit()?;
+    Ok(next_low > floor)
+}
+
+fn gather(
+    cache: &mut Connection,
+    paths: &[(Source, PathBuf)],
+    older: bool,
+    now: i64,
+) -> Result<UsageSnapshot> {
+    let mut result = UsageSnapshot {
+        generated_at: now,
+        sources: vec![],
+        events: vec![],
+        hints: vec![],
+    };
+    for (source, path) in paths {
+        let (app, _, _) = source.spec();
+        let mut state = "partial";
+        let has_more = match open_history(path) {
+            Ok(db) => match update(cache, &db, *source, older, now) {
+                Ok(more) => more,
+                Err(_) => {
+                    state = "unsupported";
+                    false
+                }
+            },
+            Err(_) => {
+                state = "unavailable";
+                false
+            }
+        };
+        // Prefer host evidence when it describes the same provider call. Never
+        // discard unrelated OpenCode history just because its cwd is a Bot.
+        let mut stmt = cache.prepare(
+            "SELECT name,at,kind,engine,bot,version,origin FROM events e
+            WHERE e.app=?1 AND NOT (e.app='OpenCode' AND e.bot IS NOT NULL AND EXISTS (
+                SELECT 1 FROM events host WHERE host.app='Orca' AND host.call_digest=e.call_digest
+                AND host.bot=e.bot AND host.name=e.name AND host.kind=e.kind
+                AND abs(host.at-e.at) < 60000))
+            ORDER BY at DESC",
+        )?;
+        let offset = result.events.len();
+        for event in stmt.query_map([app], |r| {
+            Ok(UsageEvent {
+                app: app.to_owned(),
+                name: r.get(0)?,
+                at: r.get(1)?,
+                kind: r.get(2)?,
+                engine: r.get(3)?,
+                bot: r.get(4)?,
+                account: None,
+                version: r.get(5)?,
+                origin: r.get(6)?,
+            })
+        })? {
+            result.events.push(event?);
+        }
+        let events = &result.events[offset..];
+        let capped = events.len() >= EVENT_LIMIT as usize;
+        result.sources.push(UsageSource {
+            app: app.to_owned(),
+            state,
+            oldest_at: events.last().map(|e| e.at),
+            has_more: has_more && !capped,
+        });
+    }
+    Ok(result)
+}
+
+fn locations(home: &Path, roaming: &Path) -> [(Source, PathBuf); 3] {
+    let codex = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".codex"));
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".local/share"));
+    [
+        (Source::Orca, roaming.join("orca/agent-session-domain.db")),
+        (Source::OpenCode, data.join("opencode/opencode.db")),
+        (Source::Codex, codex.join("thread_history_1.sqlite")),
+    ]
+}
+
+static CACHE: Mutex<Option<Connection>> = Mutex::new(None);
+pub(crate) fn snapshot(older: bool) -> Result<UsageSnapshot> {
+    let home = dirs::home_dir().context("home")?;
+    let roaming = dirs::config_dir().context("config")?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
+    let mut guard = CACHE.try_lock().map_err(|_| anyhow::anyhow!("busy"))?;
+    if guard.is_none() {
+        let db = Connection::open_in_memory()?;
+        initialize(&db)?;
+        *guard = Some(db);
+    }
+    let cache = guard.as_mut().context("cache")?;
+    let mut result = gather(cache, &locations(&home, &roaming), older, now)?;
+    if let Some(root) = dirs::data_local_dir() {
+        if let Ok((sources, hints)) = profiles::collect(&root, cache) {
+            result.sources.extend(sources);
+            result.hints = hints;
+        } else {
+            result.sources.push(UsageSource {
+                app: "Doubao".into(),
+                state: "unavailable",
+                oldest_at: None,
+                has_more: false,
+            });
+        }
+    }
+    Ok(result)
+}

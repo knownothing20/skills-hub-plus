@@ -44,6 +44,7 @@ describe('account management', () => {
       }))
       expect(html).toContain('manageTabs.bots')
       expect(html).toContain('manageTabs.accounts')
+      expect(html).toContain('usage.title')
       expect(html.includes('<em>10</em>')).toBe(!collapsed)
     }
   })

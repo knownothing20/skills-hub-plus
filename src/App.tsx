@@ -7,6 +7,9 @@ import {
 } from 'react'
 import { AssignmentBoard } from './components/skills/QuickAssignments'
 import { QuickContext, useQuickTargets } from './hooks/useQuickTargets'
+import { UsagePage } from './components/usage/UsagePage'
+import { useUsage, UsageContext } from './hooks/useUsage'
+import type { SortByOption } from './hooks/useSkillFilters'
 import { useLocalInventory } from './hooks/useLocalInventory'
 import BotPanel from './components/skills/BotPanel'
 import AccountsPanel from './components/skills/AccountsPanel'
@@ -89,7 +92,7 @@ import type {
 } from './components/skills/types'
 
 
-type ActiveView = 'myskills' | 'explore' | 'detail' | 'settings' | 'manage' | 'library'
+type ActiveView = 'myskills' | 'explore' | 'detail' | 'settings' | 'manage' | 'library' | 'usage'
 type ManagementTab = 'tags' | 'tools' | 'bots' | 'accounts'
 
 function App() {
@@ -375,7 +378,8 @@ function App() {
     }
   }, [isTauri, managedSkills])
 
-  const quick = useQuickTargets(managedSkills, activeView + managementTab + detailed, setManagedSkills, tools)
+  const quick = useQuickTargets(managedSkills, activeView === 'usage' ? 'usage' : activeView + managementTab + detailed, setManagedSkills, tools)
+  const usage = useUsage(activeView === 'usage', quick.bots)
   useEffect(() => {
     if (quick.bots) setBotCount(quick.bots.bots.length)
   }, [quick.bots])
@@ -590,6 +594,7 @@ function App() {
     filterByTagId,
     filterByUntagged,
   } = useSkillFilters({
+    usage: usage.recent,
     managedSkills,
     getSkillScope,
     problemSkillNames,
@@ -992,7 +997,7 @@ function App() {
 
 
   const handleViewChange = useCallback(
-    (view: 'myskills' | 'explore' | 'manage' | 'library') => {
+    (view: 'myskills' | 'explore' | 'manage' | 'library' | 'usage') => {
       setShowAddModal(false)
       setActiveView(view)
       if (view !== 'myskills') {
@@ -1055,9 +1060,11 @@ function App() {
     if (!loading) setShowNewToolsModal(false)
   }, [loading])
 
-  const handleSortChange = useCallback((value: 'updated' | 'name') => {
+  const refreshUsage = usage.refresh
+  const handleSortChange = useCallback((value: SortByOption) => {
+    if (value === 'lastUsed' || value === 'frequency' || value === 'leastRecent') void refreshUsage()
     setSortBy(value)
-  }, [])
+  }, [setSortBy, refreshUsage])
 
   const handleSearchChange = useCallback((value: string) => {
     setSearchQuery(value)
@@ -1248,7 +1255,10 @@ function App() {
         />
 
         <main className="skills-main">
-        {activeView === 'library' ? (
+        {activeView === 'usage' ? (
+          <UsagePage snapshot={usage.snapshot} loading={usage.loading} error={usage.error}
+            skills={managedSkills} onRefresh={() => { void usage.refresh(true) }} />
+        ) : activeView === 'library' ? (
           <CentralLibraryView onOpenFolder={(path) => { void openFolder(path) }} />
         ) : activeView === 'detail' && detailSkill ? (
           <SkillDetailView
@@ -1437,6 +1447,7 @@ function App() {
               onViewModeChange={setSkillViewMode}
               t={t}
             />
+            <UsageContext.Provider value={usage.recent}>
             <QuickContext.Provider value={quick}>
             <SkillsList
               peerVersionLabels={peerVersionLabels}
@@ -1483,6 +1494,7 @@ function App() {
               t={t}
             />
             </QuickContext.Provider>
+            </UsageContext.Provider>
             {bulkMode ? (
               <div className="bulk-action-bar">
                 <div className="bulk-action-copy">

@@ -1,5 +1,6 @@
 import { memo, useContext, useState, type MouseEventHandler } from 'react'
 import { QuickContext } from '../../hooks/useQuickTargets'
+import { UsageContext } from '../../hooks/useUsage'
 import { localForGroup } from './localRules'
 import { AppAssignments, ConflictIcon } from './QuickAssignments'
 import { RefreshCw, Tag, Trash2, Box, ShieldOff, Crown, Share2, AlertTriangle, FilePlus2, Pencil } from 'lucide-react'
@@ -111,6 +112,7 @@ const SkillCard = ({
   const copyValue = (github?.href ?? skill.source_ref ?? skill.central_path).trim()
   const scope = getSkillScope(skill)
   const quick = useContext(QuickContext)
+  const usage = useContext(UsageContext).get(skill.name)
   const groups = scope === 'global' && !bulkMode ? quick?.groups ?? [] : []
   const projectCount = getSkillProjects(skill).length
   const enabled = skill.enabled !== false
@@ -372,7 +374,12 @@ const SkillCard = ({
           >
             {timestampKind === 'created' ? <FilePlus2 size={11} /> : <Pencil size={11} />}
           </span>
-          <span className="skill-updated-text">{formatRelative(displayTime)}</span>
+          <span className="skill-updated-text">{formatRelative(displayTime)}
+            {usage && <small className="skill-usage-observed"
+              title={t('usage.lastLoad') + ' · ' + formatRelative(usage.last) + ' · ' + t('usage.frequency') + ' ' + usage.count}>
+              {t('usage.card', { time: formatRelative(usage.last), count: usage.count })}
+            </small>}
+          </span>
         </div>
       </div>
 

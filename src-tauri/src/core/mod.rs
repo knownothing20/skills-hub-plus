@@ -34,3 +34,4 @@ pub mod sync_engine;
 pub mod system_scheduler;
 pub mod temp_cleanup;
 pub mod tool_adapters;
+pub(crate) mod usage;

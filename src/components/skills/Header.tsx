@@ -6,7 +6,7 @@ import type { TFunction } from 'i18next'
 type ManagementTab = 'tags' | 'tools' | 'bots' | 'accounts'
 
 type HeaderProps = {
-  activeView: 'myskills' | 'explore' | 'detail' | 'settings' | 'manage' | 'library'
+  activeView: 'myskills' | 'explore' | 'detail' | 'settings' | 'manage' | 'library' | 'usage'
   managementTab: ManagementTab
   skillCount: number
   tagCount: number
@@ -14,7 +14,7 @@ type HeaderProps = {
   collapsed: boolean
   onToggleCollapsed: () => void
   onOpenSettings: () => void
-  onViewChange: (view: 'myskills' | 'explore' | 'manage' | 'library') => void
+  onViewChange: (view: 'myskills' | 'explore' | 'manage' | 'library' | 'usage') => void
   onManagementTabChange: (tab: ManagementTab) => void
   t: TFunction
 }
