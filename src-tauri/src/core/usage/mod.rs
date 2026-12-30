@@ -127,7 +127,7 @@ fn initialize(cache: &Connection) -> Result<()> {
         PRAGMA temp_store=MEMORY;
         PRAGMA trusted_schema=OFF;
         PRAGMA cache_size=-1024;
-        CREATE TABLE IF NOT EXISTS progress(app TEXT PRIMARY KEY, low INTEGER, high INTEGER);
+        CREATE TABLE IF NOT EXISTS progress(app TEXT PRIMARY KEY, low INTEGER, high INTEGER, source BLOB);
         CREATE TABLE IF NOT EXISTS events(
             app TEXT, digest BLOB, name TEXT, at INTEGER, kind TEXT, engine TEXT,
             bot TEXT, version TEXT, origin TEXT, call_digest BLOB, PRIMARY KEY(app,digest)
@@ -137,6 +137,32 @@ fn initialize(cache: &Connection) -> Result<()> {
     ",
     )?;
     Ok(())
+}
+
+// Keep an independent file and close the handle after each request. An older
+// client can ignore it. Never initialize an unrelated DB as an index.
+fn open_cache(path: &Path) -> Result<Connection> {
+    const ID: i64 = 0x53485531;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let db = Connection::open_with_flags(path, flags)?;
+    db.busy_timeout(Duration::from_millis(100))?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;")?;
+    let id: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+    if id == 0 {
+        let empty: bool =
+            db.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
+                r.get(0)
+            })?;
+        ensure!(empty, "foreign database");
+        db.pragma_update(None, "application_id", ID)?;
+    } else {
+        ensure!(id == ID, "foreign database");
+    }
+    initialize(&db)?;
+    Ok(db)
 }
 
 fn open_history(path: &Path) -> Result<Connection> {
@@ -171,9 +197,11 @@ fn update(
     let floor = boundary("min")?.saturating_sub(1).max(0);
     let max = boundary("max")?.max(0);
     let prev: Option<(i64, i64)> = cache
-        .query_row("SELECT low,high FROM progress WHERE app=?1", [app], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+        .query_row(
+            "SELECT low,high FROM progress WHERE app=?1 AND high IS NOT NULL",
+            [app],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?;
     let reset = prev.is_some_and(|(_, hi)| hi > max || hi < floor);
     let (low, high) = prev.filter(|_| !reset).unwrap_or((max, max));
@@ -200,8 +228,13 @@ fn update(
     }
     {
         let mut save = tx.prepare(
-            "INSERT OR REPLACE INTO events(app,digest,name,at,kind,engine,bot,version,origin,call_digest)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            "INSERT INTO events(app,digest,name,at,kind,engine,bot,version,origin,call_digest)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+            ON CONFLICT(app,digest) DO UPDATE SET name=excluded.name, at=excluded.at,
+                kind=excluded.kind, engine=excluded.engine, bot=excluded.bot,
+                version=excluded.version, origin=excluded.origin
+            WHERE (name,at,kind,engine,bot,version,origin) IS NOT
+                (excluded.name,excluded.at,excluded.kind,excluded.engine,excluded.bot,excluded.version,excluded.origin)",
         )?;
         for rec in records {
             if rec.at > now || rec.at < 946684800000 {
@@ -222,10 +255,12 @@ fn update(
             ])?;
         }
     }
-    tx.execute(
-        "INSERT OR REPLACE INTO progress(app,low,high) VALUES(?1,?2,?3)",
-        params![app, next_low, max],
-    )?;
+    if prev != Some((next_low, max)) {
+        tx.execute(
+            "UPDATE progress SET low=?2,high=?3 WHERE app=?1",
+            params![app, next_low, max],
+        )?;
+    }
     tx.execute(
         "DELETE FROM events WHERE app=?1 AND digest IN
         (SELECT digest FROM events WHERE app=?1 ORDER BY at DESC LIMIT -1 OFFSET ?2)",
@@ -249,6 +284,23 @@ fn gather(
     };
     for (source, path) in paths {
         let (app, _, _) = source.spec();
+        let identity = Sha256::digest(path.as_os_str().as_encoded_bytes());
+        // A changed CODEX_HOME or XDG_DATA_HOME must not inherit another
+        // profile's history or cursor, even if its new journal is offline.
+        let same: bool = cache.query_row(
+            "SELECT EXISTS(SELECT 1 FROM progress WHERE app=?1 AND source=?2)",
+            params![app, &identity[..]],
+            |r| r.get(0),
+        )?;
+        if !same {
+            let tx = cache.transaction()?;
+            tx.execute("DELETE FROM events WHERE app=?1", [app])?;
+            tx.execute(
+                "INSERT OR REPLACE INTO progress(app,source) VALUES(?1,?2)",
+                params![app, &identity[..]],
+            )?;
+            tx.commit()?;
+        }
         let mut state = "partial";
         let has_more = match open_history(path) {
             Ok(db) => match update(cache, &db, *source, older, now) {
@@ -317,21 +369,16 @@ fn locations(home: &Path, roaming: &Path) -> [(Source, PathBuf); 3] {
     ]
 }
 
-static CACHE: Mutex<Option<Connection>> = Mutex::new(None);
-pub(crate) fn snapshot(older: bool) -> Result<UsageSnapshot> {
+static READING: Mutex<()> = Mutex::new(());
+pub(crate) fn snapshot(path: &Path, older: bool) -> Result<UsageSnapshot> {
     let home = dirs::home_dir().context("home")?;
     let roaming = dirs::config_dir().context("config")?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
-    let mut guard = CACHE.try_lock().map_err(|_| anyhow::anyhow!("busy"))?;
-    if guard.is_none() {
-        let db = Connection::open_in_memory()?;
-        initialize(&db)?;
-        *guard = Some(db);
-    }
-    let cache = guard.as_mut().context("cache")?;
-    let mut result = gather(cache, &locations(&home, &roaming), older, now)?;
+    let _guard = READING.try_lock().map_err(|_| anyhow::anyhow!("busy"))?;
+    let mut cache = open_cache(path)?;
+    let mut result = gather(&mut cache, &locations(&home, &roaming), older, now)?;
     if let Some(root) = dirs::data_local_dir() {
-        if let Ok((sources, hints)) = profiles::collect(&root, cache) {
+        if let Ok((sources, hints)) = profiles::collect(&root, &mut cache) {
             result.sources.extend(sources);
             result.hints = hints;
         } else {

@@ -158,7 +158,7 @@ Open **Usage** under Management to read recent local records. Choose a time rang
 - Successful explicit Codex and OpenCode file reads are shown separately. Doubao and Doubao Work profile requests without timestamps stay outside all dated totals.
 - All time covers the local records indexed so far. Each journal source retains up to 4,000 recent events. Missing or inaccessible records leave usage unknown. No Skill is disabled, distributed or deleted based on these counts.
 
-Collection runs on demand without a background poller or changes to existing sessions. The in-memory SQLite index uses hashed event identifiers. It excludes messages, commands, raw paths and credentials. Closing the process clears the index.
+Collection runs on demand without a background poller or changes to existing sessions. A separate local SQLite index (`usage-cache-v1.sqlite` in the app data directory) keeps recent event metadata, file fingerprints, hashed identifiers and read progress across restarts. It excludes messages, commands, raw paths and credentials. The app releases its database handles at the end of each request.
 
 ## Reading the skill list
 

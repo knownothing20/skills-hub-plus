@@ -4,6 +4,41 @@ use serde_json::json;
 const NOW: i64 = 1_800_000_000_000;
 
 #[test]
+fn cache_survives_restart_and_separates_sources() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("usage-cache-v1.sqlite");
+    let journal = dir.path().join("history.sqlite");
+    let db = Connection::open(&journal)?;
+    db.execute_batch(r#"
+        CREATE TABLE thread_items(thread_id, item_id, created_at_ms, started_at_ms, completed_at_ms, item_type, item_json);
+        INSERT INTO thread_items VALUES ('private-thread','private-item',1799999999900,NULL,NULL,'commandExecution',
+          '{"status":"completed","exitCode":0,"command":"cat /private-dir/skills/demo/SKILL.md"}');
+    "#)?;
+    let paths = [(Source::Codex, journal.clone())];
+    let mut cache = open_cache(&path)?;
+    assert_eq!(gather(&mut cache, &paths, false, NOW)?.events.len(), 1);
+    drop(cache);
+    let mut reopened = open_cache(&path)?;
+    let cursor: i64 =
+        reopened.query_row("SELECT high FROM progress WHERE app='Codex'", [], |r| {
+            r.get(0)
+        })?;
+    assert_eq!(cursor, 1);
+    assert_eq!(gather(&mut reopened, &paths, false, NOW)?.events.len(), 1);
+    let writes: i64 = reopened.query_row("SELECT total_changes()", [], |r| r.get(0))?;
+    assert_eq!(writes, 0);
+    assert!(open_cache(&journal).is_err());
+    let changed = [(Source::Codex, dir.path().join("other.sqlite"))];
+    assert!(gather(&mut reopened, &changed, false, NOW)?
+        .events
+        .is_empty());
+    drop(reopened);
+    let bytes = std::fs::read(path)?;
+    assert!(!String::from_utf8_lossy(&bytes).contains("private-"));
+    Ok(())
+}
+
+#[test]
 fn host_and_engine_same_call_count_once_but_distinct_calls_survive() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("source.sqlite");
