@@ -46,7 +46,7 @@ type SkillsListProps = {
   onToggleBulkSelection: (skillId: string) => void
   getSkillScope: (skill: ManagedSkill) => 'global' | 'project'
   getSkillProjects: (skill: ManagedSkill) => string[]
-  skillHealthByName?: Record<string, SkillHealthDto>
+  skillHealthById?: Record<string, SkillHealthDto>
   sharedDirs?: SharedSkillDirDto[]
   toolInstanceTotals?: Record<string, number>
   /** 已登出但目录仍在的账号数：不参与分母，只用于提示 */
@@ -81,7 +81,7 @@ const SkillsList = ({
   onToggleBulkSelection,
   getSkillScope,
   getSkillProjects,
-  skillHealthByName,
+  skillHealthById,
   sharedDirs,
   toolInstanceTotals,
   toolSignedOutCounts,
@@ -119,7 +119,7 @@ const SkillsList = ({
               skill={skill}
               conflicts={conflicts.get(skill.name.toLowerCase())}
               installedTools={installedTools}
-              health={skillHealthByName?.[skill.name]}
+              health={skillHealthById?.[skill.id]}
               sharedDirs={sharedDirs}
               toolInstanceTotals={toolInstanceTotals}
               toolSignedOutCounts={toolSignedOutCounts}

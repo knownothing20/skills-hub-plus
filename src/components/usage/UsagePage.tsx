@@ -15,7 +15,7 @@ interface UsagePageProps {
 }
 
 const periods: Period[] = [1, 7, 30, 90, 'all']
-const views = ['overview', 'idle', 'issues', 'read', 'sources'] as const
+const views = ['overview', 'idle', 'issues', 'read', 'test', 'sources'] as const
 type View = typeof views[number]
 const pageSize = 50
 
@@ -128,10 +128,12 @@ export function UsagePage({ snapshot, loading, error, onRefresh, skills }: Usage
     if (view === 'overview') return row.loads > 0
     if (view === 'idle') return !row.loads
     if (view === 'issues') return row.failures || row.versionDifferences
+    if (view === 'test') return row.tests > 0
     return row.reads > 0
   }) ?? []
   const detail = summary?.ranked.find(row => row.name === selected)
-  const empty = { overview: 'noLoads', idle: 'noIdle', issues: 'noIssues', read: 'noReads', sources: 'noSources' }
+  const empty = { overview: 'noLoads', idle: 'noIdle', issues: 'noIssues', read: 'noReads', test: 'noTests', sources: 'noSources' }
+  const filling = summary?.sources.filter(source => source.history === 'filling') ?? []
 
   return (
     <div className="usage-page">
@@ -180,9 +182,13 @@ export function UsagePage({ snapshot, loading, error, onRefresh, skills }: Usage
               placeholder={t('usage.search')} onChange={event => update({ query: event.target.value })} />
           </label>
         </div>
+        {filling.length > 0 && <p role="status" className="usage-notice">
+          {t('usage.backfill')} {filling.map(source =>
+            source.app + ' · ' + date(source.scanFrom ?? null)).join(' / ')}
+        </p>}
         {(summary.incomplete || summary.sources.some(source => source.hasMore)) &&
           <p className="usage-notice">
-            {summary.incomplete && t('usage.coverage')} {summary.sources.some(source => source.hasMore) && t('usage.more')}
+            {summary.incomplete && t('usage.coverage')} {!filling.length && summary.sources.some(source => source.hasMore) && t('usage.more')}
           </p>}
         <nav className="usage-tabs" aria-label={t('usage.title')}>
           {views.map(key => (
@@ -207,6 +213,13 @@ export function UsagePage({ snapshot, loading, error, onRefresh, skills }: Usage
         {view === 'idle' && <p>{t('usage.idleHint')}</p>}
         {view === 'issues' && <p>{t('usage.issuesHint')}</p>}
         {view === 'read' && <p>{t('usage.readHint')}</p>}
+        {view !== 'sources' && summary.hints.length > 0 && <p className="usage-notice">
+          {t('usage.untimedCount', { count: summary.hints.reduce((sum, hint) => sum + hint.reads, 0) })}{' '}
+          <button type="button" className="usage-link" onClick={() => { setView('sources'); setLimit(pageSize) }}>
+            {t('usage.sources')}
+          </button>
+        </p>}
+        {view === 'test' && <p>{t('usage.testHint')}</p>}
         {view === 'sources' ? <>
           <h2>{t('usage.byTarget')}</h2>
           {groups.length ? <div className="usage-table">
@@ -226,11 +239,12 @@ export function UsagePage({ snapshot, loading, error, onRefresh, skills }: Usage
           <h2 className="usage-hints">{t('usage.coverageTitle')}</h2>
           <div className="usage-table">
             <table>
-              <thead><tr><th>{t('usage.app')}</th><th>{t('usage.sources')}</th><th>{t('usage.oldest')}</th></tr></thead>
+              <thead><tr><th>{t('usage.app')}</th><th>{t('usage.sources')}</th><th>{t('usage.scanFrom')}</th><th>{t('usage.oldest')}</th></tr></thead>
               <tbody>{summary.sources.map(source => (
                 <tr key={source.app}>
                   <td>{source.app}</td>
-                  <td>{t('usage.' + source.state)} {source.hasMore && t('usage.more')}</td>
+                  <td>{t('usage.' + (source.history && source.history !== 'paused' && source.history !== 'files' ? source.history : source.state))}</td>
+                  <td>{source.history === 'files' ? t('usage.files') : date(source.scanFrom ?? null)}</td>
                   <td>{date(source.oldestAt)}</td>
                 </tr>
               ))}</tbody>
@@ -267,6 +281,7 @@ export function UsagePage({ snapshot, loading, error, onRefresh, skills }: Usage
                 {view === 'overview' && <><th>{t('usage.loaded')}</th><th>{t('usage.activeDays')}</th><th>{t('usage.byTarget')}</th></>}
                 {view === 'issues' && <><th>{t('usage.failed')}</th><th>{t('usage.differences')}</th></>}
                 {view === 'read' && <th>{t('usage.read')}</th>}
+                {view === 'test' && <th>{t('usage.test')}</th>}
                 {view === 'idle' && <th>{t('usage.observed')}</th>}
                 <th>{t('usage.lastLoad')}</th>
               </tr></thead>
@@ -278,6 +293,7 @@ export function UsagePage({ snapshot, loading, error, onRefresh, skills }: Usage
                       .map(e => [e.app, e.bot, e.account].filter(Boolean).join(' · ')))].join(' / ')}</td></>}
                   {view === 'issues' && <><td>{row.failures || '—'}</td><td>{row.versionDifferences || '—'}</td></>}
                   {view === 'read' && <td>{row.reads}</td>}
+                  {view === 'test' && <td>{row.tests}</td>}
                   {view === 'idle' && <td>{row.events.length ? t('usage.noLoads') : t('usage.unknown')}</td>}
                   <td>{date(row.lastLoad)}</td>
                 </tr>

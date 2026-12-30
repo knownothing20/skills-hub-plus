@@ -4,6 +4,70 @@ use serde_json::json;
 const NOW: i64 = 1_800_000_000_000;
 
 #[test]
+fn automatic_history_uses_journal_time_and_stops_before_ancient_rows() -> Result<()> {
+    let mut cache = Connection::open_in_memory()?;
+    initialize(&cache)?;
+    let db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE thread_items(thread_id, item_id, created_at_ms, started_at_ms, completed_at_ms, item_type, item_json)")?;
+    let day = 86_400_000;
+    for (row, age) in [(1, 100), (3000, 36), (5100, 28), (7100, 45), (8000, 0)] {
+        db.execute(
+            "INSERT INTO thread_items(rowid,created_at_ms,item_type) VALUES (?1,?2,'not-a-skill')",
+            params![row, NOW - age * day],
+        )?;
+    }
+    history::select_source(&mut cache, "Codex", Path::new("history"))?;
+    let pass = |cache: &mut Connection, mode| update(cache, &db, Source::Codex, mode, NOW);
+    let first = pass(&mut cache, history::Mode::Recent)?;
+    // One old timestamp in the newest batch must not stop backfill.
+    assert_eq!(first.label(NOW), "filling");
+    assert_eq!(pass(&mut cache, history::Mode::Auto)?.label(NOW), "filling");
+    assert_eq!(pass(&mut cache, history::Mode::Auto)?.label(NOW), "covered");
+    let low = |c: &Connection| {
+        c.query_row("SELECT low FROM progress WHERE app='Codex'", [], |r| {
+            r.get::<_, i64>(0)
+        })
+    };
+    let before = low(&cache)?;
+    assert!(before > 0);
+    assert_eq!(pass(&mut cache, history::Mode::Auto)?.label(NOW), "covered");
+    assert_eq!(low(&cache)?, before);
+    assert_eq!(
+        pass(&mut cache, history::Mode::Manual)?.label(NOW),
+        "exhausted"
+    );
+    assert_eq!(low(&cache)?, 0);
+    Ok(())
+}
+
+#[test]
+fn legacy_progress_is_rescanned_once_without_changing_source() -> Result<()> {
+    let mut cache = Connection::open_in_memory()?;
+    initialize(&cache)?;
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(r#"
+        CREATE TABLE thread_items(thread_id, item_id, created_at_ms, started_at_ms, completed_at_ms, item_type, item_json);
+        INSERT INTO thread_items(rowid,thread_id,item_id,created_at_ms,item_type,item_json) VALUES
+          (1,'s','i',1799999999000,'commandExecution','{"status":"completed","exitCode":0,"command":"cat /example/skills/demo/SKILL.md"}'),
+          (500,'s','j',1799999999500,'other','{}');
+        PRAGMA query_only=ON;
+    "#)?;
+    cache.execute(
+        "INSERT INTO progress(app,low,high) VALUES('Codex',0,500)",
+        [],
+    )?;
+    for _ in 0..2 {
+        let c = update(&mut cache, &db, Source::Codex, history::Mode::Auto, NOW)?;
+        assert_eq!(c.label(NOW), "exhausted");
+        assert_eq!(
+            cache.query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn cache_survives_restart_and_separates_sources() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("usage-cache-v1.sqlite");

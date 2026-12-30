@@ -37,6 +37,94 @@ fn line(calls: &[Value]) -> String {
 }
 
 #[test]
+fn object_arguments_and_dated_completions_are_scoped_to_the_requesting_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().canonicalize().unwrap();
+    let first = fixture(&local, "Doubao Work", "Profile 4", "a");
+    let second = fixture(&local, "Doubao Work", "Profile 5", "b");
+    let path = first.skills.join("sample/SKILL.md");
+    let mut read = request(&path, "one");
+    read["function"]["arguments"] = json!({"file_path":path});
+    let mut load = request(&path, "two");
+    load["function"]["name"] = json!("Skill");
+    let calls = [
+        read.clone(),
+        load,
+        request(&path, "three"),
+        request(&path, "four"),
+        request(&path, "five"),
+        request(&path, "six"),
+        request(&path, "seven"),
+    ];
+    let result = |id: &str, status: &str, timestamp: i64| json!({"role":"tool","tool_call_id":id,"status":status,"timestamp":timestamp});
+    let rows = [
+        result("one", "completed", 1700000000),
+        result("two", "success", 1700000001000),
+        result("three", "failed", 1700000002000),
+        json!({"role":"tool","tool_call_id":"four","success":true}),
+        json!({"role":"tool","tool_call_id":"five","timestamp":1700000000,"content":"private-body"}),
+        result("six", "success", 9999999999999),
+        result("unknown", "success", 1700000000),
+    ];
+    let mut data = line(&calls);
+    for row in rows {
+        data.push('\n');
+        data.push_str(&row.to_string());
+    }
+    fs::write(&first.path, data).unwrap();
+    fs::write(
+        fixture(&local, "Doubao Work", "Profile 4", "mirror").path,
+        line(&[read]),
+    )
+    .unwrap();
+    let other = request(&second.skills.join("sample/SKILL.md"), "one");
+    fs::write(&second.path, line(&[other])).unwrap();
+    let mut cache = Connection::open_in_memory().unwrap();
+    for _ in 0..2 {
+        let (sources, hints, events) = collect(&local, &mut cache).unwrap();
+        assert_eq!(sources[0].oldest_at, Some(1700000000000));
+        assert_eq!(events.len(), 3);
+        assert!(events
+            .iter()
+            .all(|e| e.account.as_deref() == Some("Profile 4")));
+        for kind in ["read", "loaded", "failed"] {
+            assert_eq!(events.iter().filter(|e| e.kind == kind).count(), 1);
+        }
+        assert_eq!(hints.len(), 2);
+        assert_eq!(hints[0].reads, 4);
+        assert_eq!(hints[1].reads, 1);
+    }
+}
+
+#[test]
+fn old_cache_and_conflicting_completions_cannot_promote_a_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().canonicalize().unwrap();
+    let log = fixture(&local, "Doubao", "Default", "a");
+    let call = request(&log.skills.join("sample/SKILL.md"), "one");
+    let success = json!({"role":"tool","tool_call_id":"one","timestamp":1700000000,"success":true});
+    let failure =
+        json!({"role":"tool","tool_call_id":"one","timestamp":1700000000,"success":false});
+    fs::write(
+        &log.path,
+        format!("{}\n{success}\n{failure}", line(&[call])),
+    )
+    .unwrap();
+    let mut cache = Connection::open_in_memory().unwrap();
+    collect(&local, &mut cache).unwrap();
+    cache
+        .execute(
+            "UPDATE profile_files SET stamp=substr(stamp,4), requests='{}'",
+            [],
+        )
+        .unwrap();
+    let (_, hints, events) = collect(&local, &mut cache).unwrap();
+    assert!(events.is_empty());
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0].reads, 1);
+}
+
+#[test]
 fn extracts_only_requested_user_skills_in_the_same_account() {
     let dir = tempfile::tempdir().unwrap();
     let local = dir.path().canonicalize().unwrap();
@@ -82,11 +170,12 @@ fn extracts_only_requested_user_skills_in_the_same_account() {
     }
     let mut cache = Connection::open_in_memory().unwrap();
     for _ in 0..2 {
-        let (sources, hints) = collect(&local, &mut cache).unwrap();
+        let (sources, hints, events) = collect(&local, &mut cache).unwrap();
         assert_eq!(sources.len(), 2);
         assert!(sources
             .iter()
             .all(|s| s.state == "partial" && s.oldest_at.is_none()));
+        assert!(events.is_empty());
         assert_eq!(hints.len(), 3);
         assert!(hints.iter().all(|h| h.name == "sample" && h.reads == 1));
         assert_eq!(hints[0].account, "Profile 4");
@@ -115,7 +204,7 @@ fn extracts_only_requested_user_skills_in_the_same_account() {
     )
     .unwrap();
     assert!(requests(&cache, "Doubao Work", &first, &mut remaining).is_err());
-    let (_, hints) = collect(&local, &mut cache).unwrap();
+    let (_, hints, _) = collect(&local, &mut cache).unwrap();
     assert_eq!(hints[0].reads, 3);
     fs::remove_file(first.path).unwrap();
     assert_eq!(collect(&local, &mut cache).unwrap().1[0].reads, 1);
@@ -126,7 +215,7 @@ fn unsupported_and_oversized_logs_do_not_block_other_sources() {
     let dir = tempfile::tempdir().unwrap();
     let local = dir.path().canonicalize().unwrap();
     let mut cache = Connection::open_in_memory().unwrap();
-    let (sources, _) = collect(&local, &mut cache).unwrap();
+    let (sources, _, _) = collect(&local, &mut cache).unwrap();
     assert!(sources.iter().all(|s| s.state == "unavailable"));
     let unknown = fixture(&local, "Doubao Work", "Default", "a");
     let other = fixture(&local, "Doubao", "Default", "a");
@@ -136,16 +225,18 @@ fn unsupported_and_oversized_logs_do_not_block_other_sources() {
         line(&[request(&other.skills.join("ok/SKILL.md"), "one")]),
     )
     .unwrap();
-    let (sources, hints) = collect(&local, &mut cache).unwrap();
+    let (sources, hints, events) = collect(&local, &mut cache).unwrap();
     assert_eq!(sources[0].state, "unsupported");
+    assert!(events.is_empty());
     assert_eq!(hints.len(), 1);
     fs::File::create(&unknown.path)
         .unwrap()
         .set_len(MAX_FILE_BYTES + 1)
         .unwrap();
-    let (sources, hints) = collect(&local, &mut cache).unwrap();
+    let (sources, hints, events) = collect(&local, &mut cache).unwrap();
     assert!(sources[0].has_more);
     assert_eq!(sources[1].state, "partial");
+    assert!(events.is_empty());
     assert_eq!(hints.len(), 1);
 }
 

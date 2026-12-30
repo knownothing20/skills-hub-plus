@@ -354,9 +354,9 @@ function App() {
     return out
   }, [tools])
 
-  const skillHealthByName = useMemo(() => {
+  const skillHealthById = useMemo(() => {
     const out: Record<string, SkillHealthDto> = {}
-    for (const skill of libraryHealth?.skills ?? []) out[skill.name] = skill
+    for (const skill of libraryHealth?.skills ?? []) out[skill.skill_id] = skill
     return out
   }, [libraryHealth])
 
@@ -550,18 +550,15 @@ function App() {
   const problemSkillNames = useMemo(() => {
     const names = new Set(deferredNames)
     for (const skill of managedSkills) {
-      const state = getSkillSyncState(skill)
+      const state = getSkillSyncState(skill, skillHealthById[skill.id])
       if (state === 'source-error' || state === 'partial' || state === 'failed') names.add(skill.name)
-    }
-    for (const skill of libraryHealth?.skills ?? []) {
-      if (skill.broken && skill.broken.length > 0) names.add(skill.name)
     }
     for (const status of staleStatuses) names.add(status.skill_name)
     for (const mirror of staleMirrors) {
       names.add(mirror.name)
     }
     return names
-  }, [deferredNames, managedSkills, libraryHealth, staleStatuses, staleMirrors])
+  }, [deferredNames, managedSkills, skillHealthById, staleStatuses, staleMirrors])
 
   // 健康栏只保存当前筛选类型，名单随后台扫描实时更新。
   const [problemFilter, setProblemFilter] = useState<'issues' | 'deferred' | null>(null)
@@ -1199,17 +1196,20 @@ function App() {
   const projectSkillCount = managedSkills.length - globalSkillCount
   const enabledSkillCount = managedSkills.filter((skill) => skill.enabled !== false).length
   const syncIssueCount = problemSkillNames.size
+  const healthPending = managedSkills.some((skill) => skill.enabled && !skillHealthById[skill.id])
   const unsyncedSkillCount = managedSkills.filter(
-    (skill) => getSkillSyncState(skill) === 'idle',
+    (skill) => getSkillSyncState(skill, skillHealthById[skill.id]) === 'idle',
   ).length
   const dashboardSyncStatus =
     syncIssueCount > 0
       ? { className: 'error', label: t('stats.needsAttention', { count: syncIssueCount }) }
-      : unsyncedSkillCount > 0
-        ? { className: 'idle', label: t('stats.notSyncedCount', { count: unsyncedSkillCount }) }
-        : enabledSkillCount === managedSkills.length
-          ? { className: 'healthy', label: t('stats.allNormal') }
-          : { className: 'idle', label: t('stats.enabledCount', { count: enabledSkillCount }) }
+      : healthPending
+        ? { className: 'idle', label: t('health.checking') }
+        : unsyncedSkillCount > 0
+          ? { className: 'idle', label: t('stats.notSyncedCount', { count: unsyncedSkillCount }) }
+          : enabledSkillCount === managedSkills.length
+            ? { className: 'healthy', label: t('stats.allNormal') }
+            : { className: 'idle', label: t('stats.enabledCount', { count: enabledSkillCount }) }
 
   const handleManagementTabChange = (tab: ManagementTab, search = '', tool = '') => {
     setDetailed(false)
@@ -1263,6 +1263,7 @@ function App() {
         ) : activeView === 'detail' && detailSkill ? (
           <SkillDetailView
             skill={detailSkill}
+            health={skillHealthById[detailSkill.id]}
             onBack={handleBackToList}
             invokeTauri={invokeTauri}
             formatRelative={formatRelative}
@@ -1336,7 +1337,7 @@ function App() {
                     {t('health.total', { count: libraryHealth.summary.total })}
                   </span>
                   <span className="library-health-sep" aria-hidden="true">·</span>
-                  <span className="library-health-item is-ok">
+                  <span className="library-health-item is-ok" title={t('health.syncedHint')}>
                     {t('health.synced', { count: libraryHealth.summary.synced_skills })}
                   </span>
                   <span className="library-health-sep" aria-hidden="true">·</span>
@@ -1485,7 +1486,7 @@ function App() {
               onToggleBulkSelection={handleToggleBulkSelection}
               getSkillScope={getSkillScope}
               getSkillProjects={getSkillProjects}
-              skillHealthByName={skillHealthByName}
+              skillHealthById={skillHealthById}
               sharedDirs={sharedSkillDirs}
               toolInstanceTotals={toolInstanceTotals}
               toolSignedOutCounts={toolSignedOutCounts}

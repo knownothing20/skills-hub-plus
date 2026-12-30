@@ -165,3 +165,198 @@ fn codex_only_accepts_successful_standalone_reads() {
     assert_ne!(events[0].key, events[1].key);
     assert!(read(&db, Source::Codex, 3, 9).unwrap().is_empty());
 }
+
+#[test]
+fn literal_read_chains_are_bounded_to_actual_file_operands() {
+    let command = r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -Command '$p = "C:\my tools\skills\alpha\SKILL.md"; Get-Content -LiteralPath $p -Encoding UTF8 -TotalCount 80 | Select-Object -Skip 2 -First 10; gc -Path skills/beta/SKILL.md,skills/alpha/SKILL.md -Raw'"#;
+    let paths = command::read_paths(command);
+    assert_eq!(
+        command::read_paths(r#"$p="C:\skills\alpha\SKILL.md"; gc $p"#),
+        [r#"C:\skills\alpha\SKILL.md"#]
+    );
+    assert_eq!(
+        paths
+            .iter()
+            .filter_map(|path| entry_name(path))
+            .collect::<Vec<_>>(),
+        ["alpha", "beta", "alpha"]
+    );
+    assert_eq!(
+        command::read_paths("bash -lc 'head -n 10 skills/a/SKILL.md && tail -5 skills/b/SKILL.md'"),
+        ["skills/a/SKILL.md", "skills/b/SKILL.md"]
+    );
+    assert_eq!(
+        command::read_paths("Test-Path skills/a/SKILL.md; Get-Content -ErrorAction Stop -LiteralPath skills/b/SKILL.md -Tail 3"),
+        ["skills/b/SKILL.md"]
+    );
+    for invalid in [
+        "echo 'Get-Content skills/fake/SKILL.md'",
+        "python -c 'print(\"cat skills/fake/SKILL.md\")'",
+        "if ($false) { Get-Content skills/fake/SKILL.md }",
+        "pwsh -Command 'pwsh -Command \"cat skills/fake/SKILL.md\"'",
+        "Get-Content -Path skills/fake/SKILL.md -ErrorAction SilentlyContinue",
+        "Get-Content -Path skills/fake/SKILL.md -TotalCount 0",
+        "Get-Content skills/fake/SKILL.md | Set-Content out.txt",
+        "Get-Content skills/fake/SKILL.md > out.txt",
+        "Get-Content skills/fake/SKILL.md; Remove-Item other.txt",
+        "cat skills/fake/SKILL.md || cat skills/other/SKILL.md",
+        "cat skills/fake/SKILL.md & cat skills/other/SKILL.md",
+        "Get-Content $unbound",
+        "Get-Content skills/fake/SKILL.md # mention",
+        "Select-String -Pattern 'Get-Content skills/fake/SKILL.md' -Path notes.txt",
+        "Get-Item skills/fake/SKILL.md",
+        "rg 'cat skills/fake/SKILL.md' notes.txt",
+        "Get-Content 'skills/fake/SKILL.md",
+    ] {
+        assert!(command::read_paths(invalid).is_empty(), "{invalid}");
+    }
+}
+
+#[test]
+fn codex_structured_reads_and_chains_do_not_double_count() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE thread_items(thread_id, turn_id, item_id, created_at_ms,
+         started_at_ms, completed_at_ms, item_type, item_json);",
+    )
+    .unwrap();
+    let action = json!({"type":"read","name":"SKILL.md","path":"skills/alpha/SKILL.md"});
+    let rows = [
+        (
+            "one",
+            "commandExecution",
+            json!({"status":"completed","exitCode":0,
+            "command":"Get-Content skills/alpha/SKILL.md; gc skills/beta/SKILL.md; gc skills/alpha/SKILL.md",
+            "commandActions":[action]}),
+        ),
+        (
+            "two",
+            "commandExecution",
+            json!({"status":"completed","exitCode":0,
+            "commandActions":[action,action,{"type":"search","path":"skills/fake/SKILL.md"}]}),
+        ),
+        (
+            "three",
+            "commandExecution",
+            json!({"status":"completed","exitCode":0,
+            "command":"echo skills/fake/SKILL.md", "commandActions":[action]}),
+        ),
+        (
+            "four",
+            "fileRead",
+            json!({"status":"completed","path":"skills/beta/SKILL.md","isTest":true}),
+        ),
+        (
+            "five",
+            "fileRead",
+            json!({"status":"failed","path":"skills/fake/SKILL.md"}),
+        ),
+        (
+            "six",
+            "commandExecution",
+            json!({"status":"completed","exitCode":1,
+            "command":"cat skills/fake/SKILL.md"}),
+        ),
+        (
+            "seven",
+            "commandExecution",
+            json!({"status":"completed","exitCode":0,
+            "command":"cat skills/alpha/SKILL.md","test":"true"}),
+        ),
+    ];
+    for (id, kind, payload) in rows {
+        db.execute(
+            "INSERT INTO thread_items VALUES ('s','t',?1,10,20,30,?2,?3)",
+            rusqlite::params![id, kind, payload.to_string()],
+        )
+        .unwrap();
+    }
+    let events = read(&db, Source::Codex, 0, 7).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .map(|e| (e.name.as_str(), e.kind))
+            .collect::<Vec<_>>(),
+        [
+            ("alpha", "read"),
+            ("beta", "read"),
+            ("alpha", "read"),
+            ("beta", "test"),
+            ("alpha", "read")
+        ]
+    );
+    assert_eq!(events[0].call, events[1].call);
+    assert_ne!(events[0].key, events[1].key);
+    assert_eq!(events[0].key, "1:sone");
+}
+
+#[test]
+fn orca_distinguishes_shell_read_and_skill_identity() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE journal_items(session_id, kind, payload_json, output_blob);
+         CREATE TABLE agent_session_records(session_id, record_json);
+         INSERT INTO agent_session_records VALUES ('s','{\"provider\":\"codex\",\"launchDirectory\":\"/work\"}');",
+    ).unwrap();
+    for body in [
+        json!({"name":"read","callId":"one","state":"completed","input":{"path":"/.orca/bots/other/skills/sample/SKILL.md"}}),
+        json!({"name":"shell","callId":"two","state":"completed","exitCode":0,"input":{"command":"Get-Content skills/sample/SKILL.md"}}),
+        json!({"name":"shell","callId":"three","state":"completed","exitCode":1,"input":{"command":"Get-Content skills/sample/SKILL.md"}}),
+        json!({"name":"skill","callId":"four","state":"completed","input":{"id":"sample"},"output":{"head":"Native entry: other 1.2.3 sha256=abc"}}),
+        json!({"name":"skill","callId":"five","state":"completed","input":{"id":"sample"},"output":{"head":"Base directory for this skill: /work/skills/other"}}),
+        json!({"name":"skill","callId":"six","state":"completed","input":{"id":"sample"},"test":true}),
+        json!({"name":"skill","callId":"six","state":"completed","input":{"id":"sample"},"test":true}),
+    ] {
+        db.execute(
+            "INSERT INTO journal_items VALUES ('s','tool-call',?1,NULL)",
+            [json!({"observedAt":123,"body":body}).to_string()],
+        )
+        .unwrap();
+    }
+    let events = read(&db, Source::Orca, 0, 7).unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].directory.as_deref(), Some("/work"));
+    assert_eq!(events[0].kind, "read");
+    assert_eq!(events[1].kind, "read");
+    assert_eq!(events[2].kind, "test");
+}
+
+#[test]
+fn opencode_requires_successful_bash_exit_and_matching_skill_identity() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE part(session_id, time_created, time_updated, data);
+        CREATE TABLE session(id, directory); INSERT INTO session VALUES ('s','/work');",
+    )
+    .unwrap();
+    for (call, tool, metadata) in [
+        ("a", "bash", json!({"exit":0})),
+        ("b", "bash", json!({"exit":1})),
+        ("c", "bash", json!({})),
+        (
+            "d",
+            "skill",
+            json!({"name":"other","dir":"/work/skills/sample"}),
+        ),
+        (
+            "e",
+            "skill",
+            json!({"name":"sample","dir":"/work/skills/other"}),
+        ),
+        (
+            "f",
+            "skill",
+            json!({"name":"sample","dir":"/work/skills/sample"}),
+        ),
+    ] {
+        let data = json!({"type":"tool","tool":tool,"callID":call,
+            "state":{"status":"completed","input":{"name":"sample","command":"cat skills/sample/SKILL.md"},
+            "metadata":metadata}});
+        db.execute("INSERT INTO part VALUES ('s',10,20,?1)", [data.to_string()])
+            .unwrap();
+    }
+    let events = read(&db, Source::OpenCode, 0, 6).unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].kind, "read");
+    assert_eq!(events[1].kind, "loaded");
+}

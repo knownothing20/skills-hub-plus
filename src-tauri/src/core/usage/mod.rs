@@ -1,4 +1,6 @@
-//! Local, on-demand usage index. Never part of the sync/watcher lifecycle.
+//! Local usage index. History collection is independent of sync/watchers.
+mod history;
+pub(crate) use history::resume;
 mod profiles;
 mod sources;
 #[cfg(test)]
@@ -56,6 +58,8 @@ struct UsageSource {
     state: &'static str,
     oldest_at: Option<i64>,
     has_more: bool,
+    scan_from: Option<i64>,
+    history: &'static str,
 }
 #[derive(Serialize)]
 struct UsageHint {
@@ -128,6 +132,7 @@ fn initialize(cache: &Connection) -> Result<()> {
         PRAGMA trusted_schema=OFF;
         PRAGMA cache_size=-1024;
         CREATE TABLE IF NOT EXISTS progress(app TEXT PRIMARY KEY, low INTEGER, high INTEGER, source BLOB);
+        CREATE TABLE IF NOT EXISTS history_v2(app TEXT PRIMARY KEY, scan_from INTEGER, through_time INTEGER, capped INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS events(
             app TEXT, digest BLOB, name TEXT, at INTEGER, kind TEXT, engine TEXT,
             bot TEXT, version TEXT, origin TEXT, call_digest BLOB, PRIMARY KEY(app,digest)
@@ -176,15 +181,15 @@ fn open_history(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
-const EVENT_LIMIT: i64 = 4000;
+const EVENT_LIMIT: i64 = 12000;
 
 fn update(
     cache: &mut Connection,
     db: &Connection,
     source: Source,
-    older: bool,
+    mode: history::Mode,
     now: i64,
-) -> Result<bool> {
+) -> Result<history::Coverage> {
     let (app, table, batch) = source.spec();
     // Table names are static. Separate queries use the implicit rowid index.
     let boundary = |op: &str| -> rusqlite::Result<i64> {
@@ -203,25 +208,50 @@ fn update(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let reset = prev.is_some_and(|(_, hi)| hi > max || hi < floor);
+    let prior = history::Coverage::load(cache, app)?;
+    // Recheck v1 cursors with the new parsers, but retain the old snapshot
+    // until a successful source read.
+    let reset = prev.is_some_and(|(_, hi)| hi > max || hi < floor || prior.is_none());
     let (low, high) = prev.filter(|_| !reset).unwrap_or((max, max));
-    // Recheck a short overlap for calls completed in place. Fill older ranges
-    // only on request, never by a timer. If a large gap appears, prioritize now.
     let gap = max - high > batch;
-    let after = if gap {
-        max - batch
-    } else {
-        high.saturating_sub(96).max(floor)
-    };
-    let mut next_low = if gap { after } else { low.max(floor) };
-    let mut records = sources::read(db, source, after, max)?;
-    if !gap && (prev.is_none() || reset || older) && next_low > floor {
-        let through = next_low.min(after);
+    let first = prev.is_none() || reset;
+    let auto = mode == history::Mode::Auto;
+    let mut coverage = prior.filter(|_| !reset && !gap).unwrap_or_default();
+    let mut next_low = if gap { max - batch } else { low.max(floor) };
+    let fill = first || mode == history::Mode::Manual || (auto && coverage.needs_work(now));
+    if !gap && fill && !coverage.capped {
         next_low = (next_low - batch).max(floor);
-        if through > next_low {
-            records.extend(sources::read(db, source, next_low, through)?);
-        }
     }
+    // Foreground reads recheck recent calls that completed in place. Avoid
+    // fetching the same tail for every historical batch.
+    let records = if first || gap {
+        sources::read(db, source, next_low, max)?
+    } else {
+        let after = if auto {
+            high
+        } else {
+            high.saturating_sub(96).max(floor)
+        };
+        let mut records = if after < max {
+            sources::read(db, source, after, max)?
+        } else {
+            Vec::new()
+        };
+        if next_low < low.min(after) {
+            records.extend(sources::read(db, source, next_low, low.min(after))?);
+        }
+        records
+    };
+    if first || gap || next_low != low {
+        coverage.observe(
+            db,
+            source,
+            next_low,
+            if gap { max } else { low.min(max) },
+            now,
+        )?;
+    }
+    coverage.more = next_low > floor;
     let tx = cache.transaction()?;
     if reset {
         tx.execute("DELETE FROM events WHERE app=?1", [app])?;
@@ -261,13 +291,15 @@ fn update(
             params![app, next_low, max],
         )?;
     }
-    tx.execute(
+    let trimmed = tx.execute(
         "DELETE FROM events WHERE app=?1 AND digest IN
         (SELECT digest FROM events WHERE app=?1 ORDER BY at DESC LIMIT -1 OFFSET ?2)",
         params![app, EVENT_LIMIT],
     )?;
+    coverage.capped |= trimmed > 0;
+    coverage.save(&tx, app)?;
     tx.commit()?;
-    Ok(next_low > floor)
+    Ok(coverage)
 }
 
 fn gather(
@@ -284,36 +316,18 @@ fn gather(
     };
     for (source, path) in paths {
         let (app, _, _) = source.spec();
-        let identity = Sha256::digest(path.as_os_str().as_encoded_bytes());
-        // A changed CODEX_HOME or XDG_DATA_HOME must not inherit another
-        // profile's history or cursor, even if its new journal is offline.
-        let same: bool = cache.query_row(
-            "SELECT EXISTS(SELECT 1 FROM progress WHERE app=?1 AND source=?2)",
-            params![app, &identity[..]],
-            |r| r.get(0),
-        )?;
-        if !same {
-            let tx = cache.transaction()?;
-            tx.execute("DELETE FROM events WHERE app=?1", [app])?;
-            tx.execute(
-                "INSERT OR REPLACE INTO progress(app,source) VALUES(?1,?2)",
-                params![app, &identity[..]],
-            )?;
-            tx.commit()?;
-        }
-        let mut state = "partial";
-        let has_more = match open_history(path) {
-            Ok(db) => match update(cache, &db, *source, older, now) {
-                Ok(more) => more,
-                Err(_) => {
-                    state = "unsupported";
-                    false
-                }
+        history::select_source(cache, app, path)?;
+        let mode = if older {
+            history::Mode::Manual
+        } else {
+            history::Mode::Recent
+        };
+        let (state, coverage) = match open_history(path) {
+            Ok(db) => match update(cache, &db, *source, mode, now) {
+                Ok(c) => (if c.more || c.capped { "partial" } else { "ok" }, Some(c)),
+                Err(_) => ("unsupported", None),
             },
-            Err(_) => {
-                state = "unavailable";
-                false
-            }
+            Err(_) => ("unavailable", None),
         };
         // Prefer host evidence when it describes the same provider call. Never
         // discard unrelated OpenCode history just because its cwd is a Bot.
@@ -342,12 +356,13 @@ fn gather(
             result.events.push(event?);
         }
         let events = &result.events[offset..];
-        let capped = events.len() >= EVENT_LIMIT as usize;
         result.sources.push(UsageSource {
             app: app.to_owned(),
             state,
             oldest_at: events.last().map(|e| e.at),
-            has_more: has_more && !capped,
+            has_more: coverage.is_some_and(|c| c.more && !c.capped),
+            scan_from: coverage.and_then(|c| c.from),
+            history: coverage.map_or("paused", |c| c.label(now)),
         });
     }
     Ok(result)
@@ -374,21 +389,27 @@ pub(crate) fn snapshot(path: &Path, older: bool) -> Result<UsageSnapshot> {
     let home = dirs::home_dir().context("home")?;
     let roaming = dirs::config_dir().context("config")?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
-    let _guard = READING.try_lock().map_err(|_| anyhow::anyhow!("busy"))?;
+    let _guard = READING.lock().map_err(|_| anyhow::anyhow!("busy"))?;
     let mut cache = open_cache(path)?;
     let mut result = gather(&mut cache, &locations(&home, &roaming), older, now)?;
     if let Some(root) = dirs::data_local_dir() {
-        if let Ok((sources, hints)) = profiles::collect(&root, &mut cache) {
+        if let Ok((sources, hints, events)) = profiles::collect(&root, &mut cache) {
             result.sources.extend(sources);
             result.hints = hints;
+            result.events.extend(events);
         } else {
             result.sources.push(UsageSource {
                 app: "Doubao".into(),
                 state: "unavailable",
                 oldest_at: None,
                 has_more: false,
+                scan_from: None,
+                history: "paused",
             });
         }
+    }
+    if result.sources.iter().any(|s| s.history == "filling") {
+        resume(path.to_owned());
     }
     Ok(result)
 }

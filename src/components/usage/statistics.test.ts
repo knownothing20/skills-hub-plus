@@ -18,6 +18,16 @@ const snapshot: UsageSnapshot = {
 }
 
 describe('local usage', () => {
+  it('isolates explicit tests and reports journal coverage even for sparse usage', () => {
+    const events: UsageEvent[] = [{ ...event, kind: 'test', version: '1.0' }]
+    const source = { ...snapshot.sources[0], history: 'covered' as const, scanFrom: now - 30 * 86400000, oldestAt: null, hasMore: true }
+    const s = summarizeUsage({ ...snapshot, events, sources: [source] }, skills, filters)
+    expect(s.incomplete).toBe(false)
+    expect(s.ranked.find(row => row.name === event.name)).toMatchObject({ tests: 1, loads: 0, reads: 0, failures: 0, versionDifferences: 0, lastLoad: null })
+    expect(groupUsage(s.ranked)).toHaveLength(0)
+    expect(s.loads).toHaveLength(0)
+    expect(summarizeUsage({ ...snapshot, sources: [source] }, skills, { ...filters, period: 90 }).incomplete).toBe(true)
+  })
   it('keeps accounts and Bots separate without counting a change of engine as a new Bot', () => {
     const events: UsageEvent[] = [event, { ...event, engine: 'another' },
       { ...event, account: 'two', kind: 'read' }, { ...event, bot: 'beta', kind: 'failed' }]

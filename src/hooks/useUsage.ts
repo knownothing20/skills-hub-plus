@@ -32,7 +32,8 @@ export function labelBots(data: UsageSnapshot, overview: BotOverview | null): Us
     ? { ...event, bot: labels.get(event.bot) ?? event.bot } : event) }
 }
 
-// No background timer or sync dependency. Coalesce StrictMode and rapid navigation.
+// The short-lived Rust worker owns indexing. Only a visible statistics view
+// needs new snapshots while the worker is catching up.
 export function useUsage(active: boolean, bots: BotOverview | null) {
   const [data, setData] = useState<UsageSnapshot | null>(null)
   const [loading, setLoading] = useState(false)
@@ -55,6 +56,13 @@ export function useUsage(active: boolean, bots: BotOverview | null) {
   useEffect(() => {
     if (active) void refresh()
   }, [active, refresh])
+  useEffect(() => {
+    if (!active || error || !data?.sources.some(source => source.history === 'filling')) return
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refresh()
+    }, 20000)
+    return () => window.clearInterval(timer)
+  }, [active, data, error, refresh])
   const snapshot = useMemo(() => data && labelBots(data, bots), [data, bots])
   const recent = useMemo(() => recentUsage(data), [data])
   return { snapshot, recent, loading, error, refresh }

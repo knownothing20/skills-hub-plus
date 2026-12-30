@@ -397,6 +397,33 @@ fn native_change(store: &SkillStore, home: &Path, index: usize, enable: bool) ->
 }
 
 #[test]
+fn native_bot_health_counts_only_verified_targets_without_exposing_tool_actions() -> Result<()> {
+    use crate::core::library_health::build_library_health_report;
+    let (temp, store) = fixture();
+    let home = temp.path();
+    native_change(&store, home, 0, true)?;
+    native_change(&store, home, 1, true)?;
+    let report = || build_library_health_report(&home.join("library"), &store, 0);
+    let healthy = report()?;
+    assert_eq!(healthy.summary.synced_skills, 1);
+    assert_eq!(healthy.skills[0].synced_tool_count, 2);
+    assert!(healthy.skills[0].broken.is_empty());
+    let managed = crate::commands::get_managed_skills_impl(&store).map_err(anyhow::Error::msg)?;
+    assert!(managed[0].targets.is_empty());
+
+    bot(home, "bot-2", "different-identity");
+    let partial = report()?;
+    assert_eq!(partial.skills[0].synced_tool_count, 1);
+    assert_eq!(partial.skills[0].broken[0].reason, "target_error");
+    assert_eq!(partial.summary.broken_targets, 1);
+    bot(home, "bot", "another-identity");
+    let failed = report()?;
+    assert_eq!(failed.summary.synced_skills, 0);
+    assert_eq!(failed.summary.broken_targets, 2);
+    Ok(())
+}
+
+#[test]
 fn native_peers_edit_in_both_directions_preserve_private_data_and_conflict() -> Result<()> {
     use crate::core::peer_sync::{reconcile_skill, ReconcileOutcome};
     let (temp, store) = fixture();

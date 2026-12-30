@@ -1,12 +1,11 @@
-//! Chromium profile trajectories contain requests, without a reliable timestamp
-//! or a completion signal. Keep their counts separate from dated usage events.
-use super::{UsageHint, UsageSource};
+//! Attribute evidence to a single Chromium profile. A request alone is a hint.
+use super::{UsageEvent, UsageHint, UsageSource};
 use crate::core::tool_adapters::{default_tool_adapters, InstanceRule, ToolId};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs::{self, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -24,7 +23,7 @@ const MAX_LINE: usize = 1024 * 1024;
 pub(super) fn collect(
     local: &Path,
     cache: &mut Connection,
-) -> Result<(Vec<UsageSource>, Vec<UsageHint>)> {
+) -> Result<(Vec<UsageSource>, Vec<UsageHint>, Vec<UsageEvent>)> {
     cache.execute_batch(
         "CREATE TABLE IF NOT EXISTS profile_files (
            digest BLOB PRIMARY KEY, app TEXT NOT NULL, stamp TEXT NOT NULL,
@@ -33,6 +32,10 @@ pub(super) fn collect(
     )?;
     let mut sources = Vec::new();
     let mut hints = Vec::new();
+    let mut events = Vec::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as i64;
     for adapter in default_tool_adapters() {
         if !matches!(adapter.id, ToolId::DoubaoWork | ToolId::Doubao) {
             continue;
@@ -44,7 +47,7 @@ pub(super) fn collect(
         let mut scan = Scan::default();
         scan.discover(local, rule);
         let transaction = cache.transaction()?;
-        let mut seen = HashSet::new();
+        let mut seen = BTreeMap::new();
         let mut counts = BTreeMap::new();
         let mut recognized = false;
         let mut remaining = MAX_BYTES;
@@ -55,16 +58,16 @@ pub(super) fn collect(
                 continue;
             };
             recognized |= known;
-            for (digest, name) in requests {
-                if seen.contains(&digest) {
+            for (digest, evidence) in requests {
+                if let Some((_, prior)) = seen.get_mut(&digest) {
+                    merge(prior, evidence);
                     continue;
                 }
                 if seen.len() == MAX_CALLS {
                     scan.truncated = true;
                     break 'files;
                 }
-                seen.insert(digest);
-                *counts.entry((file.account.clone(), name)).or_default() += 1;
+                seen.insert(digest, (file.account.clone(), evidence));
             }
         }
         // Bound the cache even if old sessions are continually being replaced.
@@ -75,6 +78,32 @@ pub(super) fn collect(
             params![app, MAX_FILES as i64],
         )?;
         transaction.commit()?;
+        let mut oldest_at = None;
+        for (account, evidence) in seen.into_values() {
+            let Some(at) = evidence.at.filter(|at| *at <= now) else {
+                *counts.entry((account, evidence.name)).or_default() += 1;
+                continue;
+            };
+            oldest_at = Some(oldest_at.map_or(at, |old: i64| old.min(at)));
+            events.push(UsageEvent {
+                app: app.to_owned(),
+                engine: None,
+                name: evidence.name,
+                bot: None,
+                account: Some(account),
+                at,
+                kind: if evidence.failed {
+                    "failed"
+                } else if evidence.load {
+                    "loaded"
+                } else {
+                    "read"
+                }
+                .to_owned(),
+                version: None,
+                origin: "unknown".to_owned(),
+            });
+        }
         hints.extend(
             counts
                 .into_iter()
@@ -94,11 +123,13 @@ pub(super) fn collect(
             } else {
                 "unsupported"
             },
-            oldest_at: None,
+            oldest_at,
+            scan_from: None,
+            history: "files",
             has_more: scan.truncated,
         });
     }
-    Ok((sources, hints))
+    Ok((sources, hints, events))
 }
 
 struct LogFile {
@@ -211,11 +242,39 @@ impl Scan {
     }
 }
 
-type Requests = BTreeMap<String, String>;
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Evidence {
+    name: String,
+    load: bool,
+    at: Option<i64>,
+    failed: bool,
+    conflict: bool,
+}
+
+type Requests = BTreeMap<String, Evidence>;
+
+// Mirrors can contain only the request. Prefer a matching completion, but
+// never choose between contradictory outcomes or different targets.
+fn merge(prior: &mut Evidence, next: Evidence) {
+    if prior.conflict
+        || next.conflict
+        || prior.name != next.name
+        || prior.load != next.load
+        || (prior.at.is_some()
+            && next.at.is_some()
+            && (prior.at != next.at || prior.failed != next.failed))
+    {
+        prior.conflict = true;
+        prior.at = None;
+    } else if prior.at.is_none() {
+        *prior = next;
+    }
+}
 
 fn stamp(meta: &Metadata) -> Result<String> {
     let time = meta.modified()?.duration_since(std::time::UNIX_EPOCH)?;
-    Ok(format!("{}:{}", meta.len(), time.as_nanos()))
+    // Reparse unchanged files cached by the string-only request parser.
+    Ok(format!("v2:{}:{}", meta.len(), time.as_nanos()))
 }
 
 fn requests(
@@ -276,6 +335,25 @@ fn parse(log: &LogFile, bytes: &[u8]) -> Result<(bool, Requests)> {
         let Ok(record) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
+        if record["role"] == "tool" {
+            if let Some(key) = call_key(log, &record["tool_call_id"]) {
+                if let Some(request) = requests.get_mut(&key) {
+                    if let Some((at, failed)) = completion(&record) {
+                        merge(
+                            request,
+                            Evidence {
+                                name: request.name.clone(),
+                                load: request.load,
+                                at: Some(at),
+                                failed,
+                                conflict: false,
+                            },
+                        );
+                    }
+                }
+            }
+            continue;
+        }
         if record["role"] != "assistant" {
             continue;
         }
@@ -285,20 +363,28 @@ fn parse(log: &LogFile, bytes: &[u8]) -> Result<(bool, Requests)> {
         known = true;
         for call in calls {
             let function = &call["function"];
-            if call["type"] != "function" || function["name"] != "Read" {
+            if call["type"] != "function" {
                 continue;
             }
-            let Some(id) = call["id"]
-                .as_str()
-                .filter(|id| !id.is_empty() && id.len() <= 512)
-            else {
+            let load = match function["name"].as_str() {
+                Some("Read") => false,
+                Some("Skill" | "load_skill") => true,
+                _ => continue,
+            };
+            let Some(key) = call_key(log, &call["id"]) else {
                 continue;
             };
-            let Some(args) = function["arguments"].as_str() else {
-                continue;
-            };
-            let Ok(args) = serde_json::from_str::<Value>(args) else {
-                continue;
+            let decoded;
+            let args = match &function["arguments"] {
+                Value::Object(_) => &function["arguments"],
+                Value::String(raw) => {
+                    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+                        continue;
+                    };
+                    decoded = value;
+                    &decoded
+                }
+                _ => continue,
             };
             let Some(name) = args["file_path"]
                 .as_str()
@@ -306,15 +392,62 @@ fn parse(log: &LogFile, bytes: &[u8]) -> Result<(bool, Requests)> {
             else {
                 continue;
             };
-            let mut hash = Sha256::new();
-            hash.update(log.session.as_os_str().as_encoded_bytes());
-            hash.update([0]);
-            hash.update(id);
-            requests.entry(hex::encode(hash.finalize())).or_insert(name);
+            let evidence = Evidence {
+                name,
+                load,
+                at: None,
+                failed: false,
+                conflict: false,
+            };
+            match requests.entry(key) {
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    merge(entry.get_mut(), evidence)
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(evidence);
+                }
+            }
             anyhow::ensure!(requests.len() <= MAX_CALLS);
         }
     }
     Ok((known, requests))
+}
+
+fn call_key(log: &LogFile, value: &Value) -> Option<String> {
+    let id = value
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 512)?;
+    let mut hash = Sha256::new();
+    hash.update(log.session.as_os_str().as_encoded_bytes());
+    hash.update([0]);
+    hash.update(id);
+    Some(hex::encode(hash.finalize()))
+}
+
+fn completion(record: &Value) -> Option<(i64, bool)> {
+    let time = record["timestamp"].as_i64()?;
+    let at = match time {
+        946684800..=9999999999 => time * 1000,
+        946684800000..=9999999999999 => time,
+        _ => return None,
+    };
+    let status = match record["status"].as_str() {
+        Some("success" | "completed") => Some(false),
+        Some("failed" | "error") => Some(true),
+        None if record["status"].is_null() => None,
+        _ => return None,
+    };
+    let success = record["success"].as_bool().map(|value| !value);
+    if status.is_some() && success.is_some() && status != success {
+        return None;
+    }
+    let failed = status.or(success)?;
+    if !failed
+        && (record["is_error"] == true || record["isError"] == true || !record["error"].is_null())
+    {
+        return None;
+    }
+    Some((at, failed))
 }
 
 fn skill_name(skills: &Path, path: &str) -> Option<String> {

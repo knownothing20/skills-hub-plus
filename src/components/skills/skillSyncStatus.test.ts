@@ -21,6 +21,19 @@ const target = (
 })
 
 describe('getSkillSyncState', () => {
+  it('uses all active targets from the health report while keeping tool actions separate', () => {
+    const botOnly = { enabled: true, status: 'ok', targets: [] }
+    const mixed = { ...botOnly, targets: [target('ok')] }
+    const broken = [{ tool: 'bot_native', path: '/bot/demo', reason: 'target_error' }]
+    expect(getSkillSyncState(botOnly, { synced_tool_count: 2, broken: [] })).toBe('healthy')
+    expect(getToolSyncState(botOnly, 'codex', 'global')).toBe('not-synced')
+    expect(getSkillSyncState(mixed, { synced_tool_count: 1, broken })).toBe('partial')
+    expect(getSkillSyncState(botOnly, { synced_tool_count: 0, broken })).toBe('failed')
+    expect(getSkillSyncState(botOnly, { synced_tool_count: 0, broken: [] })).toBe('idle')
+    expect(getSkillSyncState({ ...mixed, enabled: false }, { synced_tool_count: 1, broken })).toBe('disabled')
+    expect(getSkillSyncState({ ...mixed, status: 'error' }, { synced_tool_count: 1, broken: [] })).toBe('source-error')
+  })
+
   it('distinguishes disabled, idle, healthy, partial, and failed skills', () => {
     expect(getSkillSyncState({ enabled: false, status: 'ok', targets: [target('ok')] })).toBe('disabled')
     expect(getSkillSyncState({ enabled: true, status: 'ok', targets: [] })).toBe('idle')

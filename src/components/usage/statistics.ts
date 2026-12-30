@@ -17,6 +17,7 @@ export interface SkillUsage {
   loads: number
   failures: number
   reads: number
+  tests: number
   activeDays: Set<string>
   lastLoad: number | null
   versionDifferences: number
@@ -29,6 +30,7 @@ export function groupUsage(rows: SkillUsage[]) {
   }>()
   for (const row of rows) {
     for (const event of row.events) {
+      if (event.kind === 'test') continue
       const { app, bot, account } = event
       const key = JSON.stringify([app, bot, account])
       const group = groups.get(key) ?? {
@@ -66,15 +68,19 @@ export function summarizeUsage(
   const activeDays = new Set<string>()
   const sources = snapshot.sources.filter(source => !filters.app || source.app === filters.app)
   const incomplete = !sources.length || sources.some(source =>
-    source.state !== 'ok' || source.hasMore || source.oldestAt === null ||
-    (start !== null && source.oldestAt > start),
+    source.state === 'unsupported' || source.state === 'unavailable' ||
+    source.history === 'capped' || source.history === 'filling' ||
+    (source.history === 'covered'
+      ? start === null || (source.scanFrom ?? Infinity) > start
+      : source.state !== 'ok' || source.hasMore || source.oldestAt === null ||
+        (start !== null && (source.scanFrom ?? source.oldestAt) > start)),
   )
 
   function rowFor(name: string, version: string | null = null) {
     let row = rows.get(name)
     if (!row) {
       row = {
-        name, currentVersion: version, events: [], loads: 0, failures: 0, reads: 0,
+        name, currentVersion: version, events: [], loads: 0, failures: 0, reads: 0, tests: 0,
         activeDays: new Set(), lastLoad: null, versionDifferences: 0,
       }
       rows.set(name, row)
@@ -101,7 +107,9 @@ export function summarizeUsage(
     }
     if (start !== null && event.at < start) continue
     row.events.push(event)
-    if (event.kind === 'read') {
+    if (event.kind === 'test') {
+      row.tests++
+    } else if (event.kind === 'read') {
       row.reads++
       reads++
     } else if (event.kind === 'failed') {

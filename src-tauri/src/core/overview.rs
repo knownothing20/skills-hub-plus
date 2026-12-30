@@ -269,7 +269,7 @@ impl OverviewCache {
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)?
             .as_secs();
-        let health = library_health::health_from_rows(central, &skills, &by_skill, now);
+        let health = library_health::health_from_rows(store, central, &skills, &by_skill, now);
         let mut needed = BTreeSet::new();
         for skill in &skills {
             needed.insert(stale_copies::skill_source_dir(skill));

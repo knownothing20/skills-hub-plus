@@ -1,4 +1,4 @@
-import type { ManagedSkill } from './types'
+import type { ManagedSkill, SkillHealthDto } from './types'
 
 export type SkillSyncState =
   | 'disabled'
@@ -26,9 +26,15 @@ export const isSuccessfulSkillTarget = (target: SkillTarget) =>
 
 export function getSkillSyncState(
   skill: Pick<ManagedSkill, 'enabled' | 'status' | 'targets'>,
+  health?: Pick<SkillHealthDto, 'synced_tool_count' | 'broken'>,
 ): SkillSyncState {
   if (!skill.enabled) return 'disabled'
   if (skill.status !== 'ok') return 'source-error'
+  // The overview includes native Bot copies without exposing them as tool actions.
+  if (health) {
+    if (health.broken.length > 0) return health.synced_tool_count > 0 ? 'partial' : 'failed'
+    return health.synced_tool_count > 0 ? 'healthy' : 'idle'
+  }
   const activeTargets = skill.targets.filter(isActiveSkillTarget)
   if (activeTargets.length === 0) return 'idle'
   const successfulCount = activeTargets.filter(isSuccessfulSkillTarget).length

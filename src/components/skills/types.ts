@@ -350,6 +350,7 @@ export type BrokenTargetDto = {
 }
 
 export type SkillHealthDto = {
+  skill_id: string
   name: string
   enabled: boolean
   synced_tool_count: number

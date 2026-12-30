@@ -1,117 +1,250 @@
-//! Recognize one literal file operand of a standalone reader. Uncertain shell
-//! syntax is skipped rather than interpreted, expanded or executed.
+//! Recognize a small, literal subset of shell syntax. Never expand variables,
+//! evaluate expressions, or search arbitrary script text for reader names.
+use std::collections::HashMap;
+
+#[cfg(test)]
 pub(super) fn read_path(command: &str) -> Option<&str> {
+    let paths = read_paths(command);
+    (paths.len() == 1).then(|| paths[0])
+}
+
+pub(super) fn read_paths(command: &str) -> Vec<&str> {
+    parse(command).unwrap_or_default()
+}
+
+fn parse(command: &str) -> Option<Vec<&str>> {
     let command = command.trim();
-    let (program, args) = if let Some(quoted) = command.strip_prefix('"') {
+    let (program, args) = if command.starts_with('$') {
+        (String::new(), "")
+    } else {
+        executable(command)?
+    };
+    let inner = match program.as_str() {
+        "bash" | "sh" | "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe" => {
+            let mut args = args;
+            loop {
+                let (flag, rest) = args.split_once(char::is_whitespace)?;
+                args = rest.trim_start();
+                match flag.to_ascii_lowercase().as_str() {
+                    "-noprofile" | "-nologo" | "-noninteractive" => continue,
+                    "-lc" | "-c" | "-command" => break unquote(args)?,
+                    _ => return None,
+                }
+            }
+        }
+        _ => command,
+    };
+    let mut paths = Vec::new();
+    let mut variables = HashMap::new();
+    for statement in split(inner, false)? {
+        let mut stages = split(statement, true)?.into_iter();
+        let first = stages.next()?;
+        if first.starts_with('$') {
+            let (variable, value) = first.split_once('=')?;
+            let program = variable.trim().to_ascii_lowercase();
+            let value = value.trim();
+            if !program[1..]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || program.len() == 1
+                || stages.next().is_some()
+            {
+                return None;
+            }
+            variables.insert(program, literal(value)?);
+            continue;
+        }
+        let (program, args) = executable(first)?;
+        match program.as_str() {
+            "get-content" | "gc" | "cat" | "head" | "tail" | "sed" => {
+                let operands = operands(&program, args)?;
+                for path in operands {
+                    let value = if path.starts_with('$') {
+                        *variables.get(&path.to_ascii_lowercase())?
+                    } else {
+                        literal(path)?
+                    };
+                    paths.push(value);
+                }
+            }
+            // These commands may accompany a read but never establish one.
+            "get-item" | "get-childitem" | "get-location" | "test-path" | "get-filehash"
+            | "select-string" | "rg" | "ls" | "pwd" => {}
+            _ => return None,
+        }
+        for stage in stages {
+            let (filter, args) = executable(stage)?;
+            match filter.as_str() {
+                "select-object" | "select" => {
+                    let mut options = args.split_whitespace();
+                    while let Some(option) = options.next() {
+                        if !matches!(
+                            option.to_ascii_lowercase().as_str(),
+                            "-first" | "-last" | "-skip"
+                        ) || options.next()?.parse::<u32>().is_err()
+                        {
+                            return None;
+                        }
+                    }
+                }
+                "head" | "tail" | "select-string" | "out-string" => {}
+                _ => return None,
+            }
+        }
+    }
+    Some(paths)
+}
+
+fn executable(command: &str) -> Option<(String, &str)> {
+    let (program, rest) = if let Some(quoted) = command.strip_prefix('"') {
         let (program, rest) = quoted.split_once('"')?;
         if !rest.starts_with(char::is_whitespace) {
             return None;
         }
         (program, rest)
     } else {
-        command.split_once(char::is_whitespace)?
+        command
+            .split_once(char::is_whitespace)
+            .unwrap_or((command, ""))
     };
-    let program = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
-    let args = args.trim();
-    let path = match program.as_str() {
-        "cat" => args.strip_prefix("-- ").unwrap_or(args),
-        "head" | "tail" => count_option(args)?,
-        "sed" => {
-            let (option, rest) = args.split_once(char::is_whitespace)?;
-            if option != "-n" {
-                return None;
-            }
-            let (range, path) = rest.trim_start().split_once(char::is_whitespace)?;
-            let range = unquote(range)?.strip_suffix('p')?;
-            if range.is_empty()
-                || !range
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte == b',')
-            {
-                return None;
-            }
-            path
-        }
-        "get-content" | "gc" => {
-            let mut rest = args;
-            while rest.starts_with('-') {
-                let (option, next) = rest.split_once(char::is_whitespace)?;
-                rest = next.trim_start();
-                match option.to_ascii_lowercase().as_str() {
-                    "-raw" | "-path" | "-literalpath" => {}
-                    "-encoding" => {
-                        let (encoding, tail) = rest.split_once(char::is_whitespace)?;
-                        if !encoding.eq_ignore_ascii_case("utf8") {
-                            return None;
-                        }
-                        rest = tail.trim_start();
-                    }
-                    "-totalcount" | "-tail" | "-first" => rest = skip_count(rest)?,
-                    _ => return None,
-                }
-            }
-            // PowerShell accepts options on either side of the file operand.
-            let (path, tail) = if let Some(quoted) = rest.strip_prefix("''") {
-                let (path, tail) = quoted.split_once("''")?;
-                if path.contains(char::is_whitespace) {
-                    return None;
-                }
-                (path, tail)
-            } else if let Some(quote @ ('\'' | '"')) = rest.chars().next() {
-                let close = rest[1..].find(quote)? + 2;
-                rest.split_at(close)
-            } else {
-                rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()))
-            };
-            let mut options = tail.split_whitespace();
-            while let Some(option) = options.next() {
-                match option.to_ascii_lowercase().as_str() {
-                    "-raw" => {}
-                    "-encoding" if options.next()?.eq_ignore_ascii_case("utf8") => {}
-                    "-totalcount" | "-tail" | "-first"
-                        if options.next()?.parse::<u32>().is_ok() => {}
-                    _ => return None,
-                }
-            }
-            path
-        }
-        "bash" | "sh" | "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe" => {
-            let (option, inner) = args.split_once(char::is_whitespace)?;
-            if !matches!(
-                option.to_ascii_lowercase().as_str(),
-                "-lc" | "-c" | "-command"
-            ) {
-                return None;
-            }
-            let inner = inner.trim();
-            let quoted = unquote(inner)?;
-            if quoted == inner || quoted.starts_with(['\'', '"']) {
-                return None;
-            }
-            // Only a single shell wrapper is recognized.
-            let executable = quoted.split_whitespace().next()?;
-            if !matches!(
-                executable.to_ascii_lowercase().as_str(),
-                "cat" | "head" | "tail" | "sed" | "get-content" | "gc"
-            ) {
-                return None;
-            }
-            return read_path(quoted);
-        }
-        _ => return None,
-    };
-    let path = path.trim();
-    let literal = unquote(path)?;
-    if literal.is_empty()
-        || (literal == path && literal.contains(char::is_whitespace))
-        || literal.contains([
-            '\'', '"', '$', '`', ';', '|', '&', '<', '>', '*', '?', '[', ']', '(', ')', ',',
-        ])
-        || literal.chars().any(char::is_control)
+    let basename = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    if program.len() != basename.len()
+        && !matches!(
+            basename.as_str(),
+            "pwsh.exe" | "powershell.exe" | "bash" | "sh"
+        )
     {
         return None;
     }
-    Some(literal)
+    Some((basename, rest.trim_start()))
+}
+
+// Separators inside quoted strings are data. Reject constructs with nested
+// evaluation, redirects, conditionals, here-docs, and comment ambiguity.
+fn split(input: &str, pipes: bool) -> Option<Vec<&str>> {
+    let mut result = Vec::new();
+    let mut quote = None;
+    let mut start = 0;
+    let mut chars = input.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if let Some(open) = quote {
+            if ch == open {
+                quote = None;
+            } else if ch == '`' || (ch == '\\' && input[index + 1..].starts_with(open)) {
+                return None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '&' if !pipes && chars.peek().is_some_and(|(_, c)| *c == '&') => {
+                let part = input[start..index].trim();
+                if part.is_empty() {
+                    return None;
+                }
+                result.push(part);
+                chars.next();
+                start = index + 2;
+            }
+            '`' | '#' | '&' | '<' | '>' | '(' | ')' | '{' | '}' => return None,
+            '|' if pipes => {
+                let part = input[start..index].trim();
+                if part.is_empty() {
+                    return None;
+                }
+                result.push(part);
+                start = index + 1;
+            }
+            ';' | '\r' | '\n' if !pipes => {
+                let part = input[start..index].trim();
+                if !part.is_empty() {
+                    result.push(part);
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = input[start..].trim();
+    if quote.is_some() || (last.is_empty() && (pipes || input.trim_end().ends_with("&&"))) {
+        return None;
+    }
+    if !last.is_empty() {
+        result.push(last);
+    }
+    Some(result)
+}
+
+fn operands<'a>(program: &str, args: &'a str) -> Option<Vec<&'a str>> {
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    let mut quote = None;
+    for (index, ch) in args.char_indices() {
+        if let Some(open) = quote {
+            if ch == open {
+                quote = None;
+            }
+        } else if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        } else if ch.is_whitespace() || ch == ',' {
+            if start < index {
+                tokens.push(&args[start..index]);
+            }
+            if ch == ',' && !matches!(program, "get-content" | "gc" | "cat") {
+                return None;
+            }
+            start = index + 1;
+        }
+    }
+    if start < args.len() {
+        tokens.push(&args[start..]);
+    }
+    let mut tokens = tokens.into_iter();
+    let mut paths = Vec::new();
+    if program == "sed" {
+        if tokens.next()? != "-n" {
+            return None;
+        }
+        let range = unquote(tokens.next()?)?.strip_suffix('p')?;
+        if range.is_empty() || !range.bytes().all(|b| b.is_ascii_digit() || b == b',') {
+            return None;
+        }
+    }
+    while let Some(token) = tokens.next() {
+        if !token.starts_with('-') {
+            paths.push(token);
+            continue;
+        }
+        match (program, token.to_ascii_lowercase().as_str()) {
+            ("get-content" | "gc" | "cat", "-raw" | "-path" | "-literalpath" | "-lp") => {}
+            ("get-content" | "gc" | "cat", "-encoding") => {
+                if !matches!(
+                    unquote(tokens.next()?)?.to_ascii_lowercase().as_str(),
+                    "utf8" | "utf-8" | "utf8bom" | "utf8nobom" | "unicode" | "default" | "ascii"
+                ) {
+                    return None;
+                }
+            }
+            (
+                "get-content" | "gc" | "cat",
+                "-totalcount" | "-tail" | "-first" | "-head" | "-readcount",
+            )
+            | ("head" | "tail", "-n" | "--lines") => {
+                if tokens.next()?.parse::<u32>().ok()? == 0 {
+                    return None;
+                }
+            }
+            ("get-content" | "gc" | "cat", "-erroraction" | "-ea") => {
+                if !tokens.next()?.eq_ignore_ascii_case("stop") {
+                    return None;
+                }
+            }
+            ("cat" | "head" | "tail", "--") => {}
+            ("head" | "tail", count) if count[1..].parse::<u32>().is_ok_and(|n| n > 0) => {}
+            _ => return None,
+        }
+    }
+    (!paths.is_empty() && (program != "sed" || paths.len() == 1)).then_some(paths)
 }
 
 fn unquote(value: &str) -> Option<&str> {
@@ -121,18 +254,20 @@ fn unquote(value: &str) -> Option<&str> {
     }
 }
 
-fn count_option(args: &str) -> Option<&str> {
-    if let Some(rest) = args.strip_prefix("-n ") {
-        skip_count(rest.trim_start())
-    } else {
-        Some(args)
+fn literal(value: &str) -> Option<&str> {
+    let value = value
+        .strip_prefix("''")
+        .and_then(|s| s.strip_suffix("''"))
+        .unwrap_or(value);
+    let path = unquote(value)?;
+    if path.is_empty()
+        || (path == value && path.contains(char::is_whitespace))
+        || path.contains([
+            '\'', '"', '$', '`', ';', '|', '&', '<', '>', '*', '?', '[', ']', '(', ')', ',', '%',
+        ])
+        || path.chars().any(char::is_control)
+    {
+        return None;
     }
-}
-
-fn skip_count(args: &str) -> Option<&str> {
-    let (count, path) = args.split_once(char::is_whitespace)?;
-    count
-        .bytes()
-        .all(|byte| byte.is_ascii_digit())
-        .then_some(path.trim_start())
+    Some(path)
 }

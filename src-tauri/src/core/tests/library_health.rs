@@ -184,6 +184,35 @@ fn skill_last_modified_reads_skill_md_mtime() {
 }
 
 #[test]
+fn report_counts_active_accounts_and_excludes_disabled_skills_and_targets() {
+    let (dir, store) = make_store();
+    let central = dir.path().join("central");
+    let mut skill = make_skill("s", "demo", central.to_str().unwrap());
+    store.upsert_skill(&skill).unwrap();
+    for (instance, status) in [("a", "ok"), ("b", "error"), ("c", "disabled")] {
+        let path = dir.path().join(instance);
+        std::fs::create_dir(&path).unwrap();
+        let mut target = make_target(instance, "s", "cursor", path.to_str().unwrap(), status);
+        target.instance = instance.into();
+        store.upsert_skill_target(&target).unwrap();
+    }
+    let report = build_library_health_report(&central, &store, 0).unwrap();
+    assert_eq!(report.summary.synced_skills, 1);
+    assert_eq!(report.summary.broken_targets, 1);
+    assert_eq!(report.skills[0].skill_id, "s");
+    assert_eq!(report.skills[0].synced_tool_count, 1);
+    assert_eq!(report.skills[0].broken[0].reason, "target_error");
+
+    skill.enabled = false;
+    store.upsert_skill(&skill).unwrap();
+    let report = build_library_health_report(&central, &store, u64::MAX).unwrap();
+    assert_eq!(report.summary.total, 1);
+    assert_eq!(report.summary.synced_skills, 0);
+    assert_eq!(report.summary.broken_targets, 0);
+    assert_eq!(report.summary.idle_skills, 0);
+}
+
+#[test]
 fn build_report_counts_synced_broken_and_idle_skills() {
     let (dir, store) = make_store();
     let central = dir.path().join("central");

@@ -5,7 +5,7 @@ export interface UsageEvent {
   engine: string | null
   bot: string | null
   account: string | null
-  kind: 'loaded' | 'failed' | 'read'
+  kind: 'loaded' | 'failed' | 'read' | 'test'
   version: string | null
   origin: 'native' | 'global' | 'unknown'
 }
@@ -15,6 +15,8 @@ export interface UsageSource {
   state: 'ok' | 'unavailable' | 'partial' | 'unsupported'
   oldestAt: number | null
   hasMore: boolean
+  scanFrom?: number | null
+  history?: 'filling' | 'covered' | 'exhausted' | 'paused' | 'capped' | 'files'
 }
 
 export interface UsageHint {

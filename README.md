@@ -155,10 +155,12 @@ The background service scans enabled tools, bots and accounts on startup, when d
 Open **Usage** under Management to read recent local records. Choose a time range, filter by app, Bot or account, and select a Skill to inspect its history. **Sources** shows coverage and separate account-level read requests without timestamps. Refresh reads another bounded batch. The three usage sorts in **My Skills** also request a recent snapshot.
 
 - Orca and OpenCode provide structured Skill tool events. A successful load says nothing about the eventual task result. Versions come from explicit entry metadata. Comparing past loads to today's version can surface legitimate historical differences.
-- Successful explicit Codex and OpenCode file reads are shown separately. Doubao and Doubao Work profile requests without timestamps stay outside all dated totals.
-- All time covers the local records indexed so far. Each journal source retains up to 4,000 recent events. Missing or inaccessible records leave usage unknown. No Skill is disabled, distributed or deleted based on these counts.
+- Successful explicit file reads in Codex, Orca and OpenCode are shown separately. Explicitly marked test events stay out of usage rankings. Unmarked tests may still be present. Doubao and Doubao Work profile requests lacking a verified outcome and time stay outside all dated totals.
+- All time covers the local records indexed so far. Each journal source retains up to 12,000 recent events. Missing or inaccessible records leave usage unknown. No Skill is disabled, distributed or deleted based on these counts.
 
-Collection runs on demand without a background poller or changes to existing sessions. A separate local SQLite index (`usage-cache-v1.sqlite` in the app data directory) keeps recent event metadata, file fingerprints, hashed identifiers and read progress across restarts. It excludes messages, commands, raw paths and credentials. The app releases its database handles at the end of each request.
+After first use, a low-priority worker fills the last 30 days of available journal history in small batches. It resumes from local cursors on startup and stops at the time boundary, the first available row or the retention limit. History follows journal insertion order, so imported or out-of-order records can fall outside the scan. The Sources tab distinguishes the scan boundary from the oldest matching Skill event. Profile logs use separate file and byte limits. Refresh can request older journal batches.
+
+A separate local SQLite index (`usage-cache-v1.sqlite` in the app data directory) keeps recent event metadata, file fingerprints, hashed identifiers and read progress across restarts. It excludes messages, commands, raw paths and credentials. The worker closes database handles between batches and does not start sessions or invoke models.
 
 ## Reading the skill list
 

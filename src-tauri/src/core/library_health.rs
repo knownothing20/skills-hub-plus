@@ -27,9 +27,10 @@ pub struct BrokenTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillHealth {
+    pub skill_id: String,
     pub name: String,
     pub enabled: bool,
-    /// Number of valid (existing) sync targets.
+    /// Number of active, successful targets with a valid path and binding.
     pub synced_tool_count: u64,
     pub broken: Vec<BrokenTarget>,
     /// mtime (unix seconds) of SKILL.md inside the central Skill directory.
@@ -60,7 +61,13 @@ pub fn build_library_health_report(
 ) -> Result<LibraryHealthReport> {
     let skills = store.list_skills()?;
     let targets = grouped_targets(store)?;
-    Ok(health_from_rows(central_root, &skills, &targets, now_secs))
+    Ok(health_from_rows(
+        store,
+        central_root,
+        &skills,
+        &targets,
+        now_secs,
+    ))
 }
 
 pub(crate) type TargetMap = std::collections::HashMap<String, Vec<SkillTargetRecord>>;
@@ -74,6 +81,7 @@ pub(crate) fn grouped_targets(store: &SkillStore) -> Result<TargetMap> {
 }
 
 pub(crate) fn health_from_rows(
+    store: &SkillStore,
     central_root: &Path,
     skills: &[super::skill_store::SkillRecord],
     by_skill: &TargetMap,
@@ -101,14 +109,32 @@ pub(crate) fn health_from_rows(
         };
         let mut synced_tool_count: u64 = 0;
         let mut broken = Vec::new();
-        for target in targets.iter().filter(|target| target.status != "disabled") {
-            match classify_target(central_root, owner_root, target) {
+        for target in targets
+            .iter()
+            .filter(|target| skill.enabled && target.status != "disabled")
+        {
+            let failure = classify_target(central_root, owner_root, target).or_else(|| {
+                if target.status != "ok"
+                    || crate::commands::verify_bound_target(store, target).is_err()
+                {
+                    Some(BrokenTarget {
+                        tool: target.tool.clone(),
+                        path: target.target_path.clone(),
+                        reason: "target_error".to_string(),
+                    })
+                } else {
+                    None
+                }
+            });
+            match failure {
                 Some(broken_target) => broken.push(broken_target),
                 None => synced_tool_count += 1,
             }
         }
         let last_modified = skill_last_modified_secs(Path::new(&skill.central_path));
-        let idle = is_idle(synced_tool_count, last_modified, now_secs);
+        let idle = skill.enabled
+            && broken.is_empty()
+            && is_idle(synced_tool_count, last_modified, now_secs);
 
         total += 1;
         if synced_tool_count > 0 {
@@ -120,6 +146,7 @@ pub(crate) fn health_from_rows(
         }
 
         health_skills.push(SkillHealth {
+            skill_id: skill.id.clone(),
             name: skill.name.clone(),
             enabled: skill.enabled,
             synced_tool_count,

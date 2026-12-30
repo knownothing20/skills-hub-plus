@@ -76,7 +76,7 @@ import {
 } from './skillSyncStatus'
 import ToolIcon from './ToolIcon'
 import logoMark from '../../assets/logo-mark.svg'
-import type { ManagedSkill, SkillFileEntry, ToolOption } from './types'
+import type { ManagedSkill, SkillFileEntry, SkillHealthDto, ToolOption } from './types'
 
 const PRISM_LANGUAGES = {
   bash, c, cpp, csharp, css, dart, diff, docker, elixir, erlang, go, graphql,
@@ -92,6 +92,7 @@ for (const [name, language] of Object.entries(PRISM_LANGUAGES)) {
 // ─── Types ───────────────────────────────────────────
 type SkillDetailViewProps = {
   skill: ManagedSkill
+  health?: SkillHealthDto
   onBack: () => void
   invokeTauri: <T>(command: string, args?: Record<string, unknown>) => Promise<T>
   formatRelative: (ms: number | null | undefined) => string
@@ -482,6 +483,7 @@ FileContentRenderer.displayName = 'FileContentRenderer'
 // ─── Main component ──────────────────────────────────
 const SkillDetailView = ({
   skill,
+  health,
   onBack,
   invokeTauri,
   formatRelative,
@@ -633,7 +635,8 @@ const SkillDetailView = ({
       : projectNames.length === 1
         ? projectNames[0]
         : t('scope.projectCount', { count: projectNames.length })
-  const syncState = getSkillSyncState(skill)
+  const syncState = getSkillSyncState(skill, health)
+  const healthPending = !health && skill.enabled && skill.status === 'ok'
   const syncStatus = {
     disabled: t('detail.syncDisabled'),
     'source-error': t('detail.sourceError'),
@@ -670,9 +673,9 @@ const SkillDetailView = ({
             >
               v{skill.version ?? '0'}
             </span>
-            <span className={`detail-sync-status ${syncState}`}>
+            <span className={`detail-sync-status ${healthPending ? 'idle' : syncState}`}>
               <i aria-hidden="true" />
-              {syncStatus}
+              {healthPending ? t('health.checking') : syncStatus}
             </span>
             <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
               <button

@@ -2,6 +2,7 @@
 //! directories in memory for the caller's attribution and deduplication.
 use super::{Record, Source};
 use rusqlite::{Connection, Row};
+use std::collections::{HashMap, HashSet};
 
 mod command;
 #[cfg(test)]
@@ -16,13 +17,24 @@ const ORCA: &str = r#"
            CASE WHEN length(CAST(s.record_json AS BLOB)) <= 4194304 AND json_valid(s.record_json)
                 THEN s.record_json ->> '$.provider' END,
            substr(j.payload_json ->> '$.body.output.head', 1, 4096),
-           CASE WHEN length(j.output_blob) <= 1048576 THEN j.output_blob END
+           CASE WHEN length(j.output_blob) <= 1048576 THEN j.output_blob END,
+           j.payload_json ->> '$.body.name',
+           j.payload_json ->> '$.body.input.path',
+           j.payload_json ->> '$.body.input.command',
+           j.payload_json ->> '$.body.exitCode',
+           json_type(j.payload_json, '$.isTest') = 'true'
+             OR json_type(j.payload_json, '$.body.isTest') = 'true'
+             OR json_type(j.payload_json, '$.body.test') = 'true'
+             OR CASE WHEN length(CAST(s.record_json AS BLOB)) <= 4194304 AND json_valid(s.record_json)
+                     THEN json_type(s.record_json, '$.isTest') = 'true'
+                       OR json_type(s.record_json, '$.test') = 'true' END,
+           j.payload_json ->> '$.body.input.name'
     FROM journal_items j
     LEFT JOIN agent_session_records s ON s.session_id = j.session_id
     WHERE j.rowid > ?1 AND j.rowid <= ?2 AND j.kind = 'tool-call'
       AND CASE WHEN length(CAST(j.payload_json AS BLOB)) <= 4194304
                     AND json_valid(j.payload_json)
-               THEN j.payload_json ->> '$.body.name' = 'skill' END
+               THEN j.payload_json ->> '$.body.name' IN ('skill', 'read', 'shell') END
     ORDER BY j.rowid
 "#;
 
@@ -32,24 +44,35 @@ const OPENCODE: &str = r#"
                     p.time_updated, p.time_created),
            p.data ->> '$.tool', p.data ->> '$.state.status', s.directory,
            p.data ->> '$.state.input.name', p.data ->> '$.state.input.filePath',
-           p.data ->> '$.state.metadata.dir'
+           p.data ->> '$.state.metadata.dir',
+           p.data ->> '$.state.input.command', p.data ->> '$.state.metadata.exit',
+           json_type(p.data, '$.isTest') = 'true' OR json_type(p.data, '$.state.isTest') = 'true'
+             OR json_type(p.data, '$.state.test') = 'true',
+           p.data ->> '$.state.metadata.name'
     FROM part p LEFT JOIN session s ON s.id = p.session_id
     WHERE p.rowid > ?1 AND p.rowid <= ?2
       AND CASE WHEN length(CAST(p.data AS BLOB)) <= 4194304 AND json_valid(p.data)
-               THEN p.data ->> '$.type' = 'tool' AND p.data ->> '$.tool' IN ('skill', 'read') END
+               THEN p.data ->> '$.type' = 'tool' AND p.data ->> '$.tool' IN ('skill', 'read', 'bash') END
     ORDER BY p.rowid
 "#;
 
 const CODEX: &str = r#"
     SELECT thread_id, item_id, coalesce(completed_at_ms, started_at_ms, created_at_ms),
-           item_json ->> '$.command', item_json ->> '$.cwd'
+           item_json ->> '$.command', item_json ->> '$.cwd',
+           item_type, item_json ->> '$.path',
+           item_json ->> '$.commandActions',
+           json_type(item_json, '$.isTest') = 'true' OR json_type(item_json, '$.test') = 'true'
     FROM thread_items
-    WHERE rowid > ?1 AND rowid <= ?2 AND item_type = 'commandExecution'
+    WHERE rowid > ?1 AND rowid <= ?2 AND item_type IN ('commandExecution', 'fileRead')
       AND CASE WHEN length(CAST(item_json AS BLOB)) <= 4194304 AND json_valid(item_json)
                THEN item_json ->> '$.status' = 'completed'
-                AND item_json ->> '$.exitCode' = 0
-                AND length(CAST(item_json ->> '$.command' AS BLOB)) <= 8192
-                AND instr(lower(item_json ->> '$.command'), 'skill.md') > 0 END
+                AND CASE WHEN item_type = 'fileRead' THEN json_type(item_json, '$.path') = 'text'
+                         ELSE item_json ->> '$.exitCode' = 0
+                          AND (item_json ->> '$.command' IS NULL OR
+                               length(CAST(item_json ->> '$.command' AS BLOB)) <= 8192)
+                          AND (instr(lower(item_json ->> '$.command'), 'skill.md') > 0
+                               OR instr(lower(item_json ->> '$.commandActions'), 'skill.md') > 0)
+                    END END
     ORDER BY rowid
 "#;
 
@@ -67,9 +90,15 @@ pub(super) fn read(
     let mut statement = db.prepare(sql)?;
     let mut rows = statement.query([after, through])?;
     let mut records = Vec::new();
+    let mut positions = HashMap::new();
     while let Some(row) = rows.next()? {
-        if let Some(record) = parse(row, source) {
-            records.push(record);
+        for record in parse(row, source).unwrap_or_default() {
+            if let Some(index) = positions.get(&record.key).copied() {
+                records[index] = record;
+            } else {
+                positions.insert(record.key.clone(), records.len());
+                records.push(record);
+            }
         }
     }
     Ok(records)
@@ -85,7 +114,7 @@ fn name(value: &str) -> Option<&str> {
         .then_some(value)
 }
 
-fn parse(row: &Row<'_>, source: Source) -> Option<Record> {
+fn parse(row: &Row<'_>, source: Source) -> Option<Vec<Record>> {
     let session = text(row, 0)?;
     let call = text(row, 1)?;
     let at = row.get::<_, i64>(2).ok()?;
@@ -111,47 +140,143 @@ fn parse(row: &Row<'_>, source: Source) -> Option<Record> {
         version: None,
         origin: "unknown",
     };
-    match source {
-        Source::Orca => {
-            record.name = name(text(row, 3)?)?.to_owned();
-            record.kind = outcome(text(row, 4)?)?;
-            record.engine = text(row, 6)
-                .filter(|provider| matches!(*provider, "opencode2" | "codex" | "opencode"))
-                .map(str::to_owned);
-            if record.kind == "loaded" {
-                if let Some(head) = text(row, 7) {
-                    markers(&mut record, head);
-                }
-                if record.version.is_none() || record.origin == "unknown" {
-                    let blob = row.get_ref(8).ok().and_then(|value| value.as_blob().ok());
-                    if let Some(output) = blob.and_then(super::decode_blob) {
-                        markers(&mut record, &output);
-                    }
-                }
-            }
-        }
-        Source::OpenCode => match text(row, 3)? {
-            "skill" => {
-                record.name = name(text(row, 6)?)?.to_owned();
-                record.kind = outcome(text(row, 4)?)?;
-                if record.kind == "loaded" {
-                    if let Some(dir) = text(row, 8) {
-                        record.origin = origin(dir, &record.name);
-                    }
-                }
-            }
-            "read" if text(row, 4)? == "completed" => {
-                record.name = entry_name(text(row, 7)?)?.to_owned();
-            }
-            _ => return None,
-        },
-        Source::Codex => {
-            record.name = entry_name(command::read_path(text(row, 3)?)?)?.to_owned();
-        }
+    let (tool, status, test_column) = match source {
+        Source::Orca => (text(row, 9)?, text(row, 4)?, 13),
+        Source::OpenCode => (text(row, 3)?, text(row, 4)?, 11),
+        Source::Codex => (text(row, 5)?, "completed", 8),
+    };
+    let test = row.get::<_, bool>(test_column).unwrap_or(false);
+    if matches!(source, Source::Orca) {
+        record.engine = text(row, 6)
+            .filter(|provider| matches!(*provider, "opencode2" | "codex" | "opencode"))
+            .map(str::to_owned);
     }
-    Some(record)
+    if tool == "skill" {
+        let (requested, reported) = match source {
+            Source::Orca => (text(row, 3)?, text(row, 14)),
+            Source::OpenCode => (text(row, 6)?, text(row, 12)),
+            Source::Codex => return None,
+        };
+        record.name = name(requested)?.to_owned();
+        record.kind = outcome(status)?;
+        if record.kind == "loaded" {
+            if reported.is_some_and(|value| value != requested) {
+                return None;
+            }
+            match source {
+                Source::Orca => {
+                    if let Some(head) = text(row, 7) {
+                        markers(&mut record, head)?;
+                    }
+                    if record.version.is_none() || record.origin == "unknown" {
+                        let blob = row.get_ref(8).ok().and_then(|value| value.as_blob().ok());
+                        if let Some(output) = blob.and_then(super::decode_blob) {
+                            markers(&mut record, &output)?;
+                        }
+                    }
+                }
+                Source::OpenCode => {
+                    if let Some(dir) = text(row, 8) {
+                        record.origin = checked_origin(dir, &record.name)?;
+                    }
+                }
+                Source::Codex => return None,
+            }
+            if test {
+                record.kind = "test";
+            }
+        }
+        return Some(vec![record]);
+    }
+    if status != "completed" {
+        return None;
+    }
+    let paths = match (source, tool) {
+        (Source::Orca, "read") => vec![text(row, 10)?],
+        (Source::OpenCode, "read") => vec![text(row, 7)?],
+        (Source::Codex, "fileRead") => vec![text(row, 6)?],
+        (Source::Orca, "shell") if row.get::<_, i64>(12).ok()? == 0 => {
+            command::read_paths(text(row, 11)?)
+        }
+        (Source::OpenCode, "bash") if row.get::<_, i64>(10).ok()? == 0 => {
+            command::read_paths(text(row, 9)?)
+        }
+        (Source::Codex, "commandExecution") => {
+            if let Some(command) = text(row, 3) {
+                command::read_paths(command)
+            } else {
+                return structured_reads(row, record, test);
+            }
+        }
+        _ => return None,
+    };
+    Some(read_records(record, paths, test))
 }
 
+fn structured_reads(row: &Row<'_>, record: Record, test: bool) -> Option<Vec<Record>> {
+    // An explicit read action is evidence only when no command contradicts it.
+    if !matches!(row.get_ref(3).ok()?, rusqlite::types::ValueRef::Null) {
+        return None;
+    }
+    let actions = serde_json::from_str::<Vec<serde_json::Value>>(text(row, 7)?).ok()?;
+    let paths = actions.iter().filter_map(|action| {
+        if action.get("type")?.as_str()? != "read" {
+            return None;
+        }
+        let path = action.get("path")?.as_str()?;
+        if let Some(command) = action.get("command") {
+            let reads = command::read_paths(command.as_str()?);
+            if !reads
+                .iter()
+                .any(|operand| entry_name(operand) == entry_name(path))
+            {
+                return None;
+            }
+        }
+        if action.get("name").is_some_and(|v| {
+            !v.as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("SKILL.md"))
+        }) {
+            return None;
+        }
+        Some(path)
+    });
+    Some(read_records(record, paths, test))
+}
+
+fn read_records<'a>(
+    record: Record,
+    paths: impl IntoIterator<Item = &'a str>,
+    test: bool,
+) -> Vec<Record> {
+    let mut seen = HashSet::new();
+    let mut records = Vec::new();
+    for path in paths {
+        let Some(slug) = entry_name(path) else {
+            continue;
+        };
+        if !seen.insert(slug.to_ascii_lowercase()) {
+            continue;
+        }
+        let key = if records.is_empty() {
+            record.key.clone()
+        } else {
+            format!("{}:{}:{}", record.key, slug.len(), slug)
+        };
+        records.push(Record {
+            key,
+            call: record.call.clone(),
+            name: slug.to_owned(),
+            at: record.at,
+            engine: record.engine.clone(),
+            directory: record.directory.clone(),
+            kind: if test { "test" } else { "read" },
+            version: None,
+            origin: "unknown",
+        });
+    }
+    records
+}
 fn outcome(status: &str) -> Option<&'static str> {
     match status {
         "completed" => Some("loaded"),
@@ -161,6 +286,12 @@ fn outcome(status: &str) -> Option<&'static str> {
 }
 
 fn entry_name(path: &str) -> Option<&str> {
+    if path.len() > 8192
+        || path.contains(['\0', '*', '?', '[', ']'])
+        || path.split(['/', '\\']).any(|p| p == "..")
+    {
+        return None;
+    }
     let mut parts = path.rsplit(['/', '\\']);
     if !parts.next()?.eq_ignore_ascii_case("SKILL.md") {
         return None;
@@ -187,13 +318,23 @@ fn origin(path: &str, slug: &str) -> &'static str {
     }
 }
 
-fn markers(record: &mut Record, output: &str) {
+fn checked_origin(path: &str, slug: &str) -> Option<&'static str> {
+    let decoded = urlencoding::decode(path.strip_prefix("file://").unwrap_or(path)).ok()?;
+    let directory = decoded.trim_end_matches(['/', '\\']);
+    if directory.rsplit(['/', '\\']).next()? != slug {
+        return None;
+    }
+    Some(origin(path, slug))
+}
+
+fn markers(record: &mut Record, output: &str) -> Option<()> {
     let decoded = output
         .starts_with('"')
         .then(|| serde_json::from_str::<String>(output).ok())
         .flatten();
     let output = decoded.as_deref().unwrap_or(output);
     let mut in_header = true;
+    let last = output.trim_end().lines().next_back();
     for (index, line) in output.lines().enumerate() {
         if matches!(line.trim(), "---" | "</skill_content>") {
             in_header = false;
@@ -208,8 +349,10 @@ fn markers(record: &mut Record, output: &str) {
         {
             let mut fields = entry.split_whitespace();
             if let (Some(skill), Some(version)) = (fields.next(), fields.next()) {
-                if skill == record.name
-                    && version.len() <= 64
+                if skill != record.name {
+                    return None;
+                }
+                if version.len() <= 64
                     && version.split('.').count() == 3
                     && version
                         .split('.')
@@ -219,12 +362,28 @@ fn markers(record: &mut Record, output: &str) {
                 }
             }
         }
-        if let Some(path) = line.trim().strip_prefix("Base directory for this skill: ") {
-            let source = origin(path, &record.name);
+        if let Some(path) = line
+            .trim()
+            .strip_prefix("Base directory for this skill: ")
+            .filter(|_| (in_header && index < 16) || last == Some(line.trim_end()))
+        {
+            let source = checked_origin(path, &record.name)?;
+            if source == "native" {
+                let decoded = urlencoding::decode(path).ok()?;
+                if let (Some(launch), Some(loaded)) = (
+                    super::bot_folder(record.directory.as_deref()),
+                    super::bot_folder(Some(decoded.as_ref())),
+                ) {
+                    if !launch.eq_ignore_ascii_case(&loaded) {
+                        return None;
+                    }
+                }
+            }
             if source != "unknown" {
                 record.origin = source;
                 break;
             }
         }
     }
+    Some(())
 }

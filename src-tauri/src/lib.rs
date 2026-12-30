@@ -521,6 +521,14 @@ pub fn run() {
                 app.handle().clone(),
                 app.state::<SkillStore>().inner().clone(),
             );
+            // Resume on startup only after first use of Statistics.
+            let usage_cache = app
+                .state::<SkillStore>()
+                .db_path()
+                .with_file_name("usage-cache-v1.sqlite");
+            if usage_cache.is_file() {
+                core::usage::resume(usage_cache);
+            }
 
             // 界面隐藏后闲置 90 秒：销毁 WebView，把内存还给系统。
             // 只销毁隐藏的窗口，并在显示/隐藏变化时唤醒，避免轮询。
