@@ -78,7 +78,7 @@ impl PrivateConfig {
 fn relative(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 200
-        && !value.contains(|c: char| c == '\\' || c == ':')
+        && !value.contains(['\\', ':'])
         && !value.chars().any(char::is_control)
         && Path::new(value)
             .components()
