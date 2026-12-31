@@ -37,6 +37,17 @@ pub async fn orca_sync(store: State<'_, SkillStore>) -> Result<Overview, String>
 }
 
 #[tauri::command]
+pub async fn get_bot_runtime_health(
+    store: State<'_, SkillStore>,
+) -> Result<Vec<engine::RuntimeHealth>, String> {
+    let store = SkillStore::read_only(store.db_path().to_owned());
+    tauri::async_runtime::spawn_blocking(move || engine::runtime_health(&store))
+        .await
+        .map_err(|_| "Bot runtime health unavailable".to_owned())?
+        .map_err(|_| "Bot runtime health unavailable".to_owned())
+}
+
+#[tauri::command]
 pub async fn bot_overview(store: State<'_, SkillStore>) -> Result<Overview, String> {
     execute(store.inner(), None, false).await
 }

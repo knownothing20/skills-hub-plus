@@ -12,6 +12,7 @@ import SkillIcon from './SkillIcon'
 import SkillIdentity from './SkillIdentity'
 import { resolveDisplayTime } from '../../hooks/skillTimestamp'
 import FolderTargets from './FolderTargets'
+import BotRuntimeHealth from './BotRuntimeHealth'
 import { hasToolVersionTag } from './localRules'
 
 function Popup({ title, children, anchor, close }: {
@@ -340,6 +341,7 @@ export function AssignmentBoard({ kind, targets, skills, initialTool, detailed, 
         void inventory.refresh()
       }}><RefreshCw size={14}/>{t('bots.refresh')}</button>
     </header>
+    {bot && targets.bots && <BotRuntimeHealth data={targets.bots} t={t}/>}
     <div className="quick-bar">
       <div className="quick-providers">
         {groups.map(group => <button key={group.id} type="button" aria-pressed={group === selected}

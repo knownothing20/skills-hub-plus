@@ -397,6 +397,139 @@ fn native_change(store: &SkillStore, home: &Path, index: usize, enable: bool) ->
 }
 
 #[test]
+fn runtime_health_reads_assigned_copies_without_changing_policy_or_bindings() -> Result<()> {
+    let (temp, store) = fixture();
+    let home = temp.path();
+    let read = || runtime_health::runtime_health_in(&store, home);
+    assert!(read()?.is_empty());
+    let view = native_change(&store, home, 0, true)?;
+    let before = store.get_setting(KEY)?;
+    let copy = home.join(".orca/bots/bot/skills/demo");
+    let local = copy.join("local");
+    let binding = local.join("host-binding.json");
+    let state = || -> Result<serde_json::Value> {
+        let rows = read()?;
+        assert_eq!(rows.len(), 1);
+        let row = serde_json::to_value(&rows[0])?;
+        assert_eq!(row["botKey"], view.bots[0].key);
+        assert_eq!(row["skill"], "demo");
+        assert_eq!(row.as_object().unwrap().len(), 3);
+        Ok(row["state"].clone())
+    };
+    assert_eq!(state()?, "unknown");
+    fs::write(
+        copy.join("bot-runtime.json"),
+        r#"{"schemaVersion":1,"requiresBinding":true}"#,
+    )?;
+    assert_eq!(state()?, "missing");
+    assert!(!local.exists());
+    fs::create_dir(&local)?;
+    let v1 = r#"{"version":1,"botId":"one","folder":"bot","agent":"codex","extra":"private"}"#;
+    fs::write(&binding, v1)?;
+    assert_eq!(state()?, "matched");
+    switch_engine(home, "one", "codex", "new-model")?;
+    assert_eq!(state()?, "matched");
+    switch_engine(home, "one", "another-engine", "new-model")?;
+    assert_eq!(state()?, "engine_mismatch");
+    assert_eq!(fs::read_to_string(&binding)?, v1);
+    let v2 =
+        r#"{"version":2,"botId":"one","folder":"bot","allowedAgents":["codex","another-engine"]}"#;
+    fs::write(&binding, v2)?;
+    assert_eq!(state()?, "matched");
+    switch_engine(home, "one", "unlisted", "new-model")?;
+    assert_eq!(state()?, "engine_mismatch");
+    fs::write(&binding, v2.replace("one", "two"))?;
+    assert_eq!(state()?, "identity_mismatch");
+    fs::write(&binding, v2.replace("bot\",", "bot-2\","))?;
+    assert_eq!(state()?, "identity_mismatch");
+    fs::write(&binding, v2)?;
+    bot(home, "bot-2", "one");
+    assert_eq!(state()?, "offline");
+    assert_eq!(store.get_setting(KEY)?, before);
+    assert_eq!(fs::read_to_string(&binding)?, v2);
+    Ok(())
+}
+
+#[test]
+fn runtime_health_rejects_ambiguous_documents_and_unbound_targets() -> Result<()> {
+    let (temp, store) = fixture();
+    let home = temp.path();
+    native_change(&store, home, 0, true)?;
+    let state = || -> Result<serde_json::Value> {
+        let rows = runtime_health::runtime_health_in(&store, home)?;
+        assert_eq!(rows.len(), 1);
+        Ok(serde_json::to_value(&rows[0])?["state"].clone())
+    };
+    let copy = home.join(".orca/bots/bot/skills/demo");
+    let local = copy.join("local");
+    fs::create_dir(&local)?;
+    let binding = local.join("host-binding.json");
+    for raw in [
+        r#"{"version":1,"botId":"one","folder":"bot","agent":"codex","agent":"codex"}"#,
+        r#"{"version":1,"botId":"one","folder":"bot","allowedAgents":["codex"]}"#,
+        r#"{"version":1,"botId":"one","folder":"bot","agent":"codex","allowedAgents":null}"#,
+        r#"{"version":2,"botId":"one","folder":"bot","allowedAgents":["codex","codex"]}"#,
+        r#"{"version":2,"botId":"one","folder":"bot","allowedAgents":["codex",""]}"#,
+        r#"{"version":2,"botId":"one","folder":"bot","allowedAgents":["codex",null]}"#,
+        r#"{"version":2,"botId":"one","folder":"bot","allowedAgents":[]}"#,
+        r#"{"version":3,"botId":"one","folder":"bot","agent":"codex"}"#,
+        "invalid",
+    ] {
+        fs::write(&binding, raw)?;
+        assert_eq!(state()?, "invalid");
+    }
+    fs::write(&binding, vec![b' '; 65_537])?;
+    assert_eq!(state()?, "invalid");
+    fs::write(
+        &binding,
+        r#"{"version":1,"botId":"one","folder":"bot","agent":"codex"}"#,
+    )?;
+    fs::write(
+        copy.join("bot-runtime.json"),
+        r#"{"schemaVersion":2,"requiresBinding":true}"#,
+    )?;
+    assert_eq!(state()?, "invalid");
+    let mut target = store.list_skill_targets_by_tool(TOOL)?.remove(0);
+    target.target_path = home.join("library/demo").to_string_lossy().into_owned();
+    store.upsert_skill_target(&target)?;
+    assert_eq!(state()?, "invalid");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn runtime_health_rejects_redirected_binding_files_and_directories() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let (temp, store) = fixture();
+    let home = temp.path();
+    native_change(&store, home, 0, true)?;
+    let copy = home.join(".orca/bots/bot/skills/demo");
+    let local = copy.join("local");
+    let outside = home.join("outside");
+    fs::create_dir(&outside)?;
+    fs::write(
+        outside.join("host-binding.json"),
+        r#"{"version":1,"botId":"one","folder":"bot","agent":"codex"}"#,
+    )?;
+    let check = || -> Result<()> {
+        let rows = runtime_health::runtime_health_in(&store, home)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(serde_json::to_value(&rows[0])?["state"], "invalid");
+        Ok(())
+    };
+    symlink(&outside, &local)?;
+    check()?;
+    fs::remove_file(&local)?;
+    fs::create_dir(&local)?;
+    symlink(
+        outside.join("host-binding.json"),
+        local.join("host-binding.json"),
+    )?;
+    check()?;
+    Ok(())
+}
+
+#[test]
 fn native_bot_health_counts_only_verified_targets_without_exposing_tool_actions() -> Result<()> {
     use crate::core::library_health::build_library_health_report;
     let (temp, store) = fixture();

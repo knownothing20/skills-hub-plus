@@ -415,6 +415,11 @@ export type LibraryOverviewDto = {
   files_read: number
   bytes_read: number
 }
+export type BotRuntimeCheck = {
+  botKey: string
+  skill: string
+  state: 'matched' | 'unknown' | 'missing' | 'identity_mismatch' | 'engine_mismatch' | 'invalid' | 'offline'
+}
 export type BotRules = { follow: boolean; include: string[]; exclude: string[] }
 export type BotState = 'synced' | 'pending' | 'unavailable' | 'conflict' | 'error'
 export type ManagedBot = {

@@ -5,6 +5,8 @@ pub(crate) use native::{removable, PRIVATE};
 pub use native::{verify_target, TOOL};
 #[path = "orca.rs"]
 mod orca;
+#[path = "bot_runtime_health.rs"]
+mod runtime_health;
 use super::managed_folders::{self, Folder, Kind};
 use super::{
     central_repo,
@@ -16,6 +18,7 @@ use super::{
 use anyhow::{ensure, Context, Result};
 pub(crate) use orca::bot_folder;
 pub(super) use orca::watch_bot_roots;
+pub use runtime_health::{runtime_health, RuntimeHealth};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { TFunction } from 'i18next'
 import { BotEditor } from './BotPanel'
+import { RuntimeSummary } from './BotRuntimeHealth'
 import { assigned, modeFor, setMode } from './botRules'
 import type { BotOverview, BotRules } from './types'
 
@@ -25,6 +26,22 @@ function render(key: string, overview = data) {
 }
 
 describe('Cross-application Bot assignments', () => {
+  it('separates binding warnings from undeclared copies and does not reveal keys', () => {
+    const t = ((key: string, values?: object) => key + JSON.stringify(values ?? {})) as TFunction
+    const html = renderToStaticMarkup(<RuntimeSummary data={data} t={t} rows={[
+      { botKey: 'one', skill: 'normal', state: 'matched' },
+      { botKey: 'one', skill: 'plain', state: 'unknown' },
+      { botKey: 'one', skill: 'changed', state: 'engine_mismatch' },
+      { botKey: 'private-key', skill: 'unreachable', state: 'offline' },
+    ]}/>)
+    expect(html).toContain('issues&quot;:2')
+    expect(html).toContain('unknown&quot;:1')
+    expect(html).toContain('Reviewer')
+    expect(html).not.toContain('private-key')
+    expect(html.indexOf('changed')).toBeLessThan(html.indexOf('normal'))
+    expect(renderToStaticMarkup(<RuntimeSummary data={data} t={t} rows={null}/>)).toContain('botRuntime.error')
+    expect(renderToStaticMarkup(<RuntimeSummary data={data} t={t} rows={[]}/>)).toBe('')
+  })
   it('shows provider defaults only in the shared list and native mode per bot', () => {
     const overview = { ...data, defaults: ['Orca'], bots: [{ ...data.bots[0], native: true }] }
     expect(render('', overview)).toContain('bots.autoFollow')

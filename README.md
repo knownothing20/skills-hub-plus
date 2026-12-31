@@ -4,7 +4,7 @@
 
 # Skills Hub Plus
 
-**v2.11.2** · 2026-12-30 · [Changelog](CHANGELOG.md) · [Usage statistics](#usage-statistics) · [Sync status](#sync-status)
+**v2.12.0** · 2026-12-31 · [Changelog](CHANGELOG.md) · [Usage statistics](#usage-statistics) · [Sync status](#sync-status)
 
 Skills Hub Plus is a Tauri and React desktop app. Manage Skills in one library, choose which tools, bots and accounts receive copies, and check local records to see which Skills actually loaded.
 
@@ -167,6 +167,8 @@ The background service scans enabled tools, bots and accounts on startup, when d
 An orange exclamation mark identifies an unmanaged namesake outside the sync totals. A single local tool copy with a matching app tag in its version (for example, `1.2.3-example.1` for `example`) uses a branch icon. Hover to compare versions or click to see the path. The tag alone does not establish that connections or permissions match.
 
 ## Sync status
+
+Open **Bot management → Bot runtime bindings** to check assigned native copies. The check compares the Bot ID, folder and current engine with local binding fields. It never runs Skill scripts, tests connections or grants access. A match does not establish which version a session loaded.
 
 **Automatically manage verified older copies** is off by default. On discovery, an existing, unassigned copy must match a saved historical baseline across all public files. Its plain three-part version must be older, the library must match the current baseline and active copies must agree. The app checks twice and saves public files and exclusion rules under `historical-skill-backups/<id>/<skill>` next to the database before updating and linking that location. Private files stay in place. Unknown edits, version suffixes, separate version manifests and explicitly detached targets require review. To recover, turn off the option, pause sync and compare the backup with the affected copy before restoring it.
 

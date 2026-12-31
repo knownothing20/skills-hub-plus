@@ -93,6 +93,15 @@ fn legacy_candidates() -> Set<String> {
 
 const SKILL_PARENTS: &[&str] = &["", ".opencode", ".agents", ".claude"];
 
+pub(super) fn is_copy_path(bot: &Bot, name: &str, path: &Path) -> bool {
+    let Some(dir) = bot.root.parent() else {
+        return false;
+    };
+    SKILL_PARENTS
+        .iter()
+        .any(|part| dir.join(part).join("skills").join(name).as_os_str() == path.as_os_str())
+}
+
 pub(crate) fn watch_bot_roots(home: &Path) -> Vec<PathBuf> {
     let orca = home.join(".orca");
     let base = orca.join("bots");
@@ -259,6 +268,16 @@ pub(super) fn discover(
 }
 
 fn check_bot(bot: &Bot) -> Result<()> {
+    checked_identity(bot).map(|_| ())
+}
+
+pub(super) fn runtime_identity(bot: &Bot) -> Result<String> {
+    let identity = checked_identity(bot)?;
+    ensure!(identity.agent == bot.engine, "Bot engine changed");
+    Ok(identity.id)
+}
+
+fn checked_identity(bot: &Bot) -> Result<Identity> {
     let dir = bot.root.parent().context("Missing Bot")?;
     let current = identify(dir)?;
     let stable = bot_key(&current.id, &bot.folder);
@@ -272,7 +291,7 @@ fn check_bot(bot: &Bot) -> Result<()> {
     if safe_fs::path_entry_exists(&bot.root)? {
         plain(&bot.root, true)?;
     }
-    Ok(())
+    Ok(current)
 }
 
 /// Return true for an engine-specific root, which requires an adoption receipt.

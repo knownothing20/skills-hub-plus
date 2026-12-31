@@ -2756,6 +2756,19 @@
 
 /* Quick assignments share the same on/off and protected states on both surfaces. */
 .quick-board { display: flex; flex-direction: column; gap: 12px; }
+.bot-binding {
+  flex: none; background: var(--bg-panel); color: var(--text-secondary);
+  font-size: 13px; border: 1px solid var(--border-subtle); border-radius: 9px;
+}
+.bot-binding > summary, .bot-binding[role=status] { padding: 9px 12px; }
+.bot-binding > summary { cursor: pointer; }
+.bot-binding [data-alert=true], .bot-binding[data-alert=true] { color: var(--status-warning); }
+.bot-binding > p { margin: 0 12px 8px; }
+.bot-binding > ul { max-height: min(24vh, 240px); overflow: auto; margin: 0; padding: 0 12px; }
+.bot-binding > ul > li {
+  display: grid; grid-template-columns: 1fr 1fr minmax(7em, auto); gap: 10px;
+  overflow-wrap: anywhere; border-top: 1px solid var(--border-subtle); padding: 7px 0;
+}
 .quick-board .assignment-header, .quick-board .folder-targets { margin: 0; }
 .quick-board .assignment-header { padding-top: 6px; }
 .quick-board .folder-targets { display: contents; }

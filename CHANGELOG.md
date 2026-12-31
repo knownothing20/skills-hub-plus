@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-31
+
+- Bot management now flags missing bindings, identity mismatches and incompatible engines separately from file sync. Both legacy single-engine and per-Bot engine lists are supported.
+
 ## [2.11.2] - 2026-12-30
 
 - Add a separate, default-off option to back up, update and link verified historical copies in place. Unknown changes and app variants stay separate.

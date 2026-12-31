@@ -601,6 +601,7 @@ pub fn run() {
             commands::unregister_managed_folder,
             commands::list_managed_folders,
             commands::bot_overview,
+            commands::get_bot_runtime_health,
             commands::usage_snapshot,
             commands::bot_configure,
             commands::bot_sync,
