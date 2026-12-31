@@ -3,6 +3,8 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- New Orca Bot assignments and automatic adoption use only the Bot's own `skills` folder. Copies under `.opencode`, `.agents` or `.claude` inside a Bot are listed read-only, and existing assignments there keep their paths.
+- `skills-hub-cli bot-runtime-manifest --app Orca --bot <key>` prints a read-only list of a native Bot's expected Skills with entry digests. See `docs/contracts/bot-runtime-manifest-v1`.
 ## [2.13.2] - 2026-12-31
 - Moving a Skill to Trash no longer brings it back on the next scan when it was taken over from an original in an app. The original is kept and added to the ignored list, which can be undone in Settings. The confirmation dialog now says so.
 ## [2.13.1] - 2026-12-31

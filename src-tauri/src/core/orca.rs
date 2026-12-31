@@ -91,14 +91,22 @@ fn legacy_candidates() -> Set<String> {
     .collect()
 }
 
-const SKILL_PARENTS: &[&str] = &["", ".opencode", ".agents", ".claude"];
+// Only this directory belongs to the Bot. Neither agent nor model selects it.
+pub(super) fn native_root(dir: &Path) -> PathBuf {
+    dir.join("skills")
+}
 
+// Inventory and previously bound copies only. An engine may create, remove or
+// redirect these during upgrades without changing the Bot's native identity.
+const ENGINE_PARENTS: &[&str] = &[".opencode", ".agents", ".claude"];
+
+// Assigned copies may still live under an engine folder from an earlier receipt.
 pub(super) fn is_copy_path(bot: &Bot, name: &str, path: &Path) -> bool {
     let Some(dir) = bot.root.parent() else {
         return false;
     };
-    SKILL_PARENTS
-        .iter()
+    std::iter::once("")
+        .chain(ENGINE_PARENTS.iter().copied())
         .any(|part| dir.join(part).join("skills").join(name).as_os_str() == path.as_os_str())
 }
 
@@ -115,7 +123,7 @@ pub(crate) fn watch_bot_roots(home: &Path) -> Vec<PathBuf> {
             if !entry.file_name().to_str().is_some_and(bot_folder) || plain(&dir, true).is_err() {
                 continue;
             }
-            for part in SKILL_PARENTS {
+            for part in std::iter::once("").chain(ENGINE_PARENTS.iter().copied()) {
                 let parent = dir.join(part);
                 let root = parent.join("skills");
                 let safe = |p: &Path| {
@@ -130,46 +138,42 @@ pub(crate) fn watch_bot_roots(home: &Path) -> Vec<PathBuf> {
     paths
 }
 
+fn inventory_dir(root: &Path, label: &str, local: &mut Map<String, PathBuf>) -> Result<()> {
+    for child in fs::read_dir(root)? {
+        let child = child?;
+        let name = child.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || plain(&child.path(), true).is_err() {
+            continue;
+        }
+        if plain(&child.path().join("SKILL.md"), false).is_ok() {
+            local.insert(format!("{label}{name}"), child.path());
+        }
+    }
+    Ok(())
+}
+
 fn inspect_bot(dir: PathBuf, folder: String, inventory: bool) -> Result<(String, Bot)> {
     let identity = identify(&dir)?;
     let key = bot_key(&identity.id, &folder);
-    let root = dir.join("skills");
+    let root = native_root(&dir);
     let mut local = Map::new();
-    for part in SKILL_PARENTS {
-        let parent = dir.join(part);
-        if !safe_fs::path_entry_exists(&parent)? {
-            continue;
+    if safe_fs::path_entry_exists(&root)? {
+        plain(&root, true)?;
+        if inventory {
+            inventory_dir(&root, "", &mut local)?;
         }
-        plain(&parent, true)?;
-        let path = parent.join("skills");
-        if !safe_fs::path_entry_exists(&path)? {
-            continue;
-        }
-        if path != root && plain(&path, true).is_err() {
-            continue;
-        }
-        plain(&path, true)?;
-        // A partial pass still validates every parent before any writes.
-        if !inventory {
-            continue;
-        }
-        for child in fs::read_dir(&path)? {
-            let child = child?;
-            let name = child.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || plain(&child.path(), true).is_err() {
-                continue;
-            }
-            if plain(&child.path().join("SKILL.md"), false).is_ok() {
-                let label = if path == root {
-                    name
-                } else {
-                    format!(
-                        "{}/{}",
-                        parent.file_name().unwrap_or_default().to_string_lossy(),
-                        name
-                    )
-                };
-                local.insert(label, child.path());
+    }
+    if inventory {
+        for part in ENGINE_PARENTS {
+            let parent = dir.join(part);
+            let path = parent.join("skills");
+            // Never traverse an engine redirect or let an unreadable optional
+            // directory hide the native assignment in bot-status.
+            if plain(&parent, true).is_ok()
+                && plain(&path, true).is_ok()
+                && inventory_dir(&path, &format!("{part}/"), &mut local).is_err()
+            {
+                log::warn!("[orca] Optional engine inventory incomplete");
             }
         }
     }
@@ -279,6 +283,11 @@ pub(super) fn runtime_identity(bot: &Bot) -> Result<String> {
 
 fn checked_identity(bot: &Bot) -> Result<Identity> {
     let dir = bot.root.parent().context("Missing Bot")?;
+    ensure!(
+        dir.file_name().and_then(|n| n.to_str()) == Some(bot.folder.as_str())
+            && bot.root == native_root(dir),
+        "Bot directory changed"
+    );
     let current = identify(dir)?;
     let stable = bot_key(&current.id, &bot.folder);
     let valid = match &bot.legacy {
@@ -300,7 +309,7 @@ pub(super) fn verify_root(root: &Path, key: &str, policy: &Policy) -> Result<boo
     let dir = if parent
         .file_name()
         .and_then(|s| s.to_str())
-        .is_some_and(|s| SKILL_PARENTS.contains(&s))
+        .is_some_and(|s| ENGINE_PARENTS.contains(&s))
     {
         parent.parent().context("Bot folder missing")?
     } else {

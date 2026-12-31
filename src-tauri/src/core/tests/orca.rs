@@ -1,4 +1,7 @@
 use super::*;
+#[path = "bot_runtime.rs"]
+mod runtime_tests;
+
 #[test]
 fn codex_reference_is_live_and_disabled_entries_are_withdrawn() {
     let (temp, store) = fixture();

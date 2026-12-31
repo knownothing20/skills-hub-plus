@@ -1,0 +1,96 @@
+[
+  {
+    "scenario": "wrong-role",
+    "args": [
+      "--app",
+      "Orca",
+      "--bot",
+      "bf5929de8baf5e4621603e8ca47b7e409b6c1570213f7c80292a110baa73676b"
+    ],
+    "exitCode": 1,
+    "stdout": ""
+  },
+  {
+    "scenario": "display-name",
+    "args": [
+      "--app",
+      "Orca",
+      "--bot",
+      "Reviewer"
+    ],
+    "exitCode": 1,
+    "stdout": ""
+  },
+  {
+    "scenario": "wrong-app",
+    "args": [
+      "--app",
+      "Other",
+      "--bot",
+      "a9d509d860262bb1321a94c7ef56f58e403524b81238435d6e878900f0eb2611"
+    ],
+    "exitCode": 1,
+    "stdout": ""
+  },
+  {
+    "scenario": "duplicate-selector",
+    "args": [
+      "--app",
+      "Orca",
+      "--bot",
+      "a9d509d860262bb1321a94c7ef56f58e403524b81238435d6e878900f0eb2611",
+      "--bot",
+      "a9d509d860262bb1321a94c7ef56f58e403524b81238435d6e878900f0eb2611"
+    ],
+    "exitCode": 1,
+    "stdout": ""
+  },
+  {
+    "scenario": "missing-key",
+    "args": [
+      "--app",
+      "Orca",
+      "--bot",
+      "--help"
+    ],
+    "exitCode": 1,
+    "stdout": ""
+  },
+  {
+    "scenario": "path-override",
+    "args": [
+      "--app",
+      "Orca",
+      "--bot",
+      "a9d509d860262bb1321a94c7ef56f58e403524b81238435d6e878900f0eb2611",
+      "--central",
+      "public"
+    ],
+    "exitCode": 1,
+    "stdout": ""
+  },
+  {
+    "scenario": "same-version-edit",
+    "args": [
+      "--app",
+      "Orca",
+      "--bot",
+      "a9d509d860262bb1321a94c7ef56f58e403524b81238435d6e878900f0eb2611"
+    ],
+    "replaceEntry": "mutated/skills/demo/SKILL.md",
+    "exitCode": 1,
+    "stdout": ""
+  },
+  {
+    "scenario": "old-copy",
+    "args": [
+      "--app",
+      "Orca",
+      "--bot",
+      "a9d509d860262bb1321a94c7ef56f58e403524b81238435d6e878900f0eb2611"
+    ],
+    "replaceEntry": "public/skills/demo/SKILL.md",
+    "exitCode": 1,
+    "stdout": ""
+  }
+]

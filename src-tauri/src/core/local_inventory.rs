@@ -402,7 +402,7 @@ fn scan_sources(
     discovery: Discovery,
     requested: Option<&Path>,
 ) -> Result<Vec<LocalSkill>> {
-    let (mut result, names) = collect_sources(store, home, discovery, None)?;
+    let (mut result, names) = collect_sources(store, home, discovery, Scan::Inventory)?;
     finish(&mut result, names, requested);
     Ok(result)
 }
@@ -414,15 +414,31 @@ pub(super) fn candidates_at(
     home: &Path,
     only: Option<&BTreeSet<String>>,
 ) -> Result<Vec<LocalSkill>> {
-    Ok(collect_sources(store, home, Discovery::load(store, home)?, only)?.0)
+    Ok(collect_sources(
+        store,
+        home,
+        Discovery::load(store, home)?,
+        Scan::Adoption(only),
+    )?
+    .0)
+}
+
+#[derive(Clone, Copy)]
+enum Scan<'a> {
+    Inventory,
+    Adoption(Option<&'a BTreeSet<String>>),
 }
 
 fn collect_sources(
     store: &SkillStore,
     home: &Path,
     mut discovery: Discovery,
-    only: Option<&BTreeSet<String>>,
+    scan: Scan<'_>,
 ) -> Result<(Vec<LocalSkill>, HashMap<String, usize>)> {
+    let only = match scan {
+        Scan::Inventory => None,
+        Scan::Adoption(names) => names,
+    };
     let mut registered: HashSet<_> = store
         .list_all_skill_target_paths()?
         .into_iter()
@@ -449,6 +465,7 @@ fn collect_sources(
             if discovery.allows(&source) {
                 collect(
                     &discovery,
+                    scan,
                     &mut source,
                     bot.local.into_values().filter(|path| wanted(path, only)),
                     &mut registered,
@@ -462,13 +479,21 @@ fn collect_sources(
             continue;
         }
         let paths = matching_dirs(&source.root, only);
-        collect(&discovery, &mut source, paths, &mut registered, &mut result);
+        collect(
+            &discovery,
+            scan,
+            &mut source,
+            paths,
+            &mut registered,
+            &mut result,
+        );
     }
     Ok((result, names))
 }
 
 fn collect(
     discovery: &Discovery,
+    scan: Scan<'_>,
     source: &mut Source,
     paths: impl IntoIterator<Item = PathBuf>,
     registered: &mut HashSet<PathBuf>,
@@ -483,6 +508,12 @@ fn collect(
             || !regular_file(&path.join("SKILL.md"))
             || !registered.insert(path_key(&path))
         {
+            continue;
+        }
+        // Reserve the path before filtering so a custom tool alias cannot
+        // reintroduce an engine copy as an automatic assignment.
+        let engine_copy = source.kind == "bot" && path.parent() != Some(source.root.as_path());
+        if engine_copy && matches!(scan, Scan::Adoption(_)) {
             continue;
         }
         source.read_identity();
@@ -503,6 +534,7 @@ fn collect(
             identity,
             user_id: source.user_id.clone(),
             conflict: source.conflict
+                || engine_copy
                 || (source.kind == "bot" && !bot_sync::can_adopt_bot_name(name)),
             path,
         });
@@ -632,6 +664,7 @@ mod tests {
             let mut source = Source::tool(dir.clone(), "example", "Example");
             collect(
                 &policy,
+                Scan::Inventory,
                 &mut source,
                 plain_skill_dirs(dir),
                 &mut seen,
@@ -662,6 +695,7 @@ mod tests {
         let mut rows = Vec::new();
         collect(
             &discovery(root),
+            Scan::Inventory,
             &mut source,
             [path],
             &mut HashSet::new(),
@@ -691,6 +725,12 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].path, direct);
         assert_eq!(rows[1].path, nested);
+        assert!(!rows[0].conflict);
+        assert!(rows[1].conflict);
+        let (candidates, _) =
+            collect_sources(&store, home, discovery(home), Scan::Adoption(None)).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].path, direct);
         assert!(rows
             .iter()
             .all(|r| r.kind == "bot" && r.owner == "Reviewer"));
