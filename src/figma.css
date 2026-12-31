@@ -2859,6 +2859,12 @@
 }
 .inventory-details { font-size: 13px; padding: 8px 0; }
 .inventory-details strong { color: var(--status-warning); }
+.skill-tool-avatars button.tool-version-tag {
+  border-color: var(--text-secondary);
+  background: var(--bg-panel);
+}
+.skill-tool-avatars .tool-version-tag .inventory-warning,
+.inventory-details.tool-version-tag strong { color: var(--text-secondary); }
 .inventory-details p { margin: 6px 0; }
 .inventory-details code { color: var(--text-secondary); font-size: 12px; }
 .explore-tabs { overflow-x: auto; flex-shrink: 0; }

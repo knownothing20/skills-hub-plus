@@ -1,6 +1,16 @@
 import type { Group } from './quickRules'
 import type { LocalSkill } from './types'
 
+// A version suffix is a display hint only. It must never change eligibility
+// for adoption, enable sync, or override a mixed / ambiguous source group.
+export function hasToolVersionTag(items: LocalSkill[]) {
+  if (items.length !== 1) return false
+  const item = items[0]
+  if (item.kind !== 'tool' || !item.conflict || !item.tool) return false
+  const tag = item.version?.match(/^\d+\.\d+\.\d+-([a-z][a-z0-9_-]*)(?:\.\d+)?$/i)?.[1]
+  return tag?.toLowerCase() === item.tool.toLowerCase()
+}
+
 export function matchesLocal(skill: LocalSkill, query: string) {
   const term = query.trim().toLowerCase()
   return !term || [skill.name, skill.description, skill.path, skill.app, skill.owner, skill.tool, skill.key]

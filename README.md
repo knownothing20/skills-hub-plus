@@ -164,6 +164,8 @@ The background service scans enabled tools, bots and accounts on startup, when d
 
 **My Skills** lists managed Skills. To find unmanaged copies, open **Add Skills → Local Discovery**. A source icon on a managed Skill flags local copies with the same name.
 
+An orange exclamation mark identifies an unmanaged namesake outside the sync totals. A single local tool copy with a matching app tag in its version (for example, `1.2.3-example.1` for `example`) uses a branch icon. Hover to compare versions or click to see the path. The tag alone does not establish that connections or permissions match.
+
 ## Sync status
 
 The dashboard and health bar both count native bot copies, including Skills assigned only to bots. The synced count includes each Skill with at least one healthy target. The broken count tracks individual targets. A Skill with one healthy copy and one broken copy contributes one to each count.

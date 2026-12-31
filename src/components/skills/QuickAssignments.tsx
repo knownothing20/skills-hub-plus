@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState, type MouseEventHandler, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Bot, Check, ChevronRight, CircleAlert, FilePlus2, List, LoaderCircle, Minus, Pencil, Plus, RefreshCw, Search, Table2, Users, X } from 'lucide-react'
+import { Bot, Check, ChevronRight, CircleAlert, FilePlus2, GitBranch, List, LoaderCircle, Minus, Pencil, Plus, RefreshCw, Search, Table2, Users, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { QuickContext, type QuickTargets } from '../../hooks/useQuickTargets'
@@ -12,6 +12,7 @@ import SkillIcon from './SkillIcon'
 import SkillIdentity from './SkillIdentity'
 import { resolveDisplayTime } from '../../hooks/skillTimestamp'
 import FolderTargets from './FolderTargets'
+import { hasToolVersionTag } from './localRules'
 
 function Popup({ title, children, anchor, close }: {
   title: string; children: ReactNode; anchor?: DOMRect; close: () => void
@@ -109,14 +110,15 @@ function Action({ member, skill, targets, list = false, monogram }: {
 function ConflictDetails({ skill, items }: { skill: ManagedSkill; items: LocalSkill[] }) {
   const { t } = useTranslation()
   if (!items.length) return null
-  return <section className="inventory-details">
-    <strong>{t('inventory.sameName')}</strong>
+  const tagged = hasToolVersionTag(items)
+  return <section className={'inventory-details' + (tagged ? ' tool-version-tag' : '')}>
+    <strong>{t(tagged ? 'inventory.toolVersion' : 'inventory.sameName')}</strong>
     <p>{t('inventory.managedVersion')} · {skill.version ? 'v' + skill.version : '—'}</p>
     {items.map(item => <div key={item.path}>
       <p>{[item.app, item.owner, item.key, item.version && 'v' + item.version].filter(Boolean).join(' · ')}</p>
       <code>{item.path}</code>
     </div>)}
-    <p>{t('inventory.protected')}</p>
+    <p>{t(tagged ? 'inventory.toolVersionHint' : 'inventory.protected')}</p>
   </section>
 }
 
@@ -126,12 +128,16 @@ export function ConflictIcon({ skill, items, toolKey, avatar }: {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const name = items[0].app
-  const label = [name, t('inventory.sameName'), ...items.map(item => item.version && 'v' + item.version)].filter(Boolean).join(' · ')
+  const tagged = hasToolVersionTag(items)
+  const Icon = tagged ? GitBranch : CircleAlert
+  const label = [name, t(tagged ? 'inventory.toolVersion' : 'inventory.sameName'),
+    ...items.map(item => item.version && 'v' + item.version),
+    skill.version && t('inventory.managedVersion') + ' v' + skill.version].filter(Boolean).join(' · ')
   return <>
-    <button type="button" className="tool-sync-btn has-local-conflict" aria-label={label} title={label}
+    <button type="button" className={'tool-sync-btn has-local-conflict' + (tagged ? ' tool-version-tag' : '')} aria-label={label} title={label}
       aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
       <ToolIcon toolKey={toolKey} label={name} avatar={avatar ?? undefined}/>
-      <CircleAlert className="inventory-warning" aria-hidden="true" size={13}/>
+      <Icon className="inventory-warning" aria-hidden="true" size={13}/>
     </button>
     {open && <Popup title={skill.name} close={() => setOpen(false)}>
       <ConflictDetails skill={skill} items={items}/>

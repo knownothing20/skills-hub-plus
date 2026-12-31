@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QuickContext, type QuickTargets } from '../../hooks/useQuickTargets'
-import { AppAssignments, AssignmentBoard, LocalSkillRow } from './QuickAssignments'
-import { indexConflicts, localForGroup, matchesLocal } from './localRules'
+import { AppAssignments, AssignmentBoard, ConflictIcon, LocalSkillRow } from './QuickAssignments'
+import { hasToolVersionTag, indexConflicts, localForGroup, matchesLocal } from './localRules'
 import type { ComponentProps } from 'react'
 import { LocalDiscovery } from './ExplorePage'
 import SkillsList from './SkillsList'
@@ -93,6 +93,25 @@ describe('software assignment icons', () => {
 })
 
 describe('local inventory', () => {
+  it('labels an explicit app suffix without treating the local copy as synced or enabling writes', () => {
+    const item = { ...localBot, name: 'demo', kind: 'tool' as const, tool: 'example', app: 'Example', version: '1.2.3-example.1', conflict: true }
+    const renderIcon = (items: LocalSkill[]) => renderToStaticMarkup(
+      <ConflictIcon skill={{ ...skill, version: '2.0.0' }} items={items} toolKey="example"/>)
+    const html = renderIcon([item])
+    expect(html).toContain('tool-version-tag')
+    expect(html).toContain('inventory.toolVersion · v1.2.3-example.1 · inventory.managedVersion v2.0.0')
+    expect(html).not.toContain('inventory.adopt')
+    expect(html).not.toContain('sample-private')
+    expect(indexConflicts([item]).get('demo')).toEqual([item])
+    for (const version of [null, '1.2.3', '1.2.3-other.1', '1.2.3-example-beta', '1.2.3-example.1.extra']) {
+      expect(renderIcon([{ ...item, version }])).toContain('inventory.sameName')
+    }
+    expect(hasToolVersionTag([{ ...item, kind: 'account' }])).toBe(false)
+    expect(hasToolVersionTag([{ ...item, kind: 'bot' }])).toBe(false)
+    expect(hasToolVersionTag([item, item])).toBe(false)
+    expect(hasToolVersionTag([{ ...item, conflict: false }])).toBe(false)
+  })
+
   it('searches discovery locally, indexing only conflicting sources by case-insensitive name', () => {
     expect(matchesLocal(localBot, ' SAMPLE ')).toBe(true)
     expect(matchesLocal(localBot, '示例助手')).toBe(true)

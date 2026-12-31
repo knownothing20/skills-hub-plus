@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ## [2.11.2] - 2026-12-30
 
+- Compare local and managed versions in the source tooltip. A branch icon identifies a single app-tagged local tool copy without changing conflict protection.
 - Recognize Orca Skill calls that identify the Skill by name or ID. Match duplicate host and engine records for OpenCode and Codex, keeping distinct calls and ambiguous sessions separate.
 - Pair requests and results across files within the same profile and session. Explicit tests stay out of load rankings. Sources now shows observed evidence types and how many engine records were merged into Orca.
 - Filter unrelated commands before parsing and resume append-only profile logs at a checked boundary. Existing Codex history keeps its cursor.
