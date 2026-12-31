@@ -728,7 +728,7 @@ const SkillDetailView = ({
             <p className="detail-desc">{skill.description}</p>
           ) : null}
           <PeerStatusBanner skillId={skill.id} />
-          <PrivateConfigBanner skillId={skill.id} onOpenDoc={handleSelectFile} />
+          <PrivateConfigBanner skillId={skill.id} tools={tools} onOpenGuide={() => handleSelectFile('SKILL.md')} />
         </div>
         <div className="detail-metadata-rail">
           <div className="detail-context-row">

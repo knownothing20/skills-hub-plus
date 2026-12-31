@@ -3,6 +3,8 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+## [2.13.1] - 2026-12-31
+- Private configuration is now set per Skill on its detail page and stored in Skills Hub instead of a `skill-private.json` file in each Skill. Every copy's `local/` folder is checked for a key file, and existing copies with keys produce a suggested setting.
 ## [2.13.0] - 2026-12-31
 - Bot management lists the Skill folders each Orca Bot's current engine scans, flags duplicate names, engine-only Skills and bound Skills in shared folders, and notes engine switches since the last review.
 - Skills can declare per-copy private configuration in `skill-private.json`. The detail page marks each copy as configured or needing setup and links the setup guide. Keys are never read or copied.

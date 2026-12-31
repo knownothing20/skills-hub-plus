@@ -2775,6 +2775,11 @@
 .bot-binding.engine-switch > button { margin-left: auto; flex: none; }
 .private-config { margin-bottom: 12px; }
 .private-config > summary { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.private-config-choice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 12px 8px; }
+.private-config-tag {
+  font-style: normal; font-size: 11px; padding: 0 6px; border-radius: 9px;
+  background: var(--accent-soft-bg); color: var(--accent-primary);
+}
 .private-config-doc {
   background: none; border: 0; padding: 0; color: var(--accent-primary);
   text-decoration: underline; cursor: pointer; font: inherit;

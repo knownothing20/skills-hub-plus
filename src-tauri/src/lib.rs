@@ -605,6 +605,7 @@ pub fn run() {
             commands::get_bot_engine_view,
             commands::acknowledge_bot_engines,
             commands::get_private_config,
+            commands::set_private_config,
             commands::usage_snapshot,
             commands::bot_configure,
             commands::bot_sync,

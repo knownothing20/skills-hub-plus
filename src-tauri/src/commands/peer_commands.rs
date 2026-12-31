@@ -41,6 +41,22 @@ pub async fn get_private_config(
     .map_err(|e| e.to_string())
 }
 
+/// Save which kinds of copies of a Skill need their own private folder.
+#[tauri::command]
+pub async fn set_private_config(
+    skill_id: String,
+    need: crate::core::private_config::Need,
+    store: State<'_, SkillStore>,
+) -> Result<(), String> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::core::private_config::set_private_config(&store, &skill_id, need)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
 /// 对某个技能立刻做一次对等协调（采纳偏离基线的版本并推给其它副本）
 #[tauri::command]
 pub async fn reconcile_skill_now(

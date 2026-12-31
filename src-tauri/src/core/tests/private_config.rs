@@ -50,99 +50,89 @@ fn target(store: &SkillStore, id: &str, tool: &str, path: &Path) {
         .unwrap();
 }
 
-fn states(store: &SkillStore) -> serde_json::Value {
+fn view(store: &SkillStore) -> serde_json::Value {
     serde_json::to_value(private_config(store, "s").unwrap()).unwrap()
 }
 
+fn state(view: &serde_json::Value, tool: &str) -> serde_json::Value {
+    let rows = view["targets"].as_array().unwrap();
+    rows.iter().find(|r| r["tool"] == tool).unwrap()["state"].clone()
+}
+
 #[test]
-fn copies_report_their_own_private_entries_without_reading_them() -> Result<()> {
-    let (temp, store, central) = fixture();
+fn suggests_from_existing_copies_and_never_reads_keys() -> Result<()> {
+    let (temp, store, _) = fixture();
     let home = temp.path();
-    let app = home.join("app/skills/remote");
-    let bot = home.join("bot/skills/remote");
-    fs::create_dir_all(&app)?;
-    fs::create_dir_all(&bot)?;
-    target(&store, "a", "codex", &app);
-    target(&store, "b", BOT_TOOL, &bot);
-    target(&store, "c", "workbuddy", &home.join("gone"));
-    let view = states(&store);
-    assert_eq!(view["declared"], false);
-    assert_eq!(view["targets"], serde_json::json!([]));
-    fs::write(
-        central.join(DECLARATION),
-        r#"{"schemaVersion":1,"requires":{"app":["local/connections.json"]},
-            "setup":{"doc":"SKILL.md","section":"New Client Token Provisioning"}}"#,
-    )?;
-    let view = states(&store);
-    assert_eq!(view["declared"], true);
-    assert_eq!(view["valid"], true);
-    assert_eq!(view["setupDoc"], "SKILL.md");
-    assert_eq!(view["setupSection"], "New Client Token Provisioning");
-    let state = |view: &serde_json::Value, tool: &str| {
-        let rows = view["targets"].as_array().unwrap();
-        rows.iter().find(|r| r["tool"] == tool).unwrap().clone()
-    };
-    assert_eq!(state(&view, "codex")["state"], "pending");
-    assert_eq!(
-        state(&view, "codex")["missing"],
-        serde_json::json!(["local/connections.json"])
+    let (codex, other, bot) = (
+        home.join("a/remote"),
+        home.join("b/remote"),
+        home.join("c/remote"),
     );
-    assert_eq!(state(&view, BOT_TOOL)["state"], "not_needed");
-    assert_eq!(state(&view, "workbuddy")["state"], "offline");
-    fs::create_dir_all(app.join("local"))?;
-    fs::write(app.join("local/connections.json"), "")?;
-    assert_eq!(state(&states(&store), "codex")["state"], "pending");
+    for dir in [&codex, &other, &bot] {
+        fs::create_dir_all(dir.join(FOLDER))?;
+    }
+    target(&store, "a", "codex", &codex);
+    target(&store, "b", "workbuddy", &other);
+    target(&store, "c", BOT_TOOL, &bot);
+    target(&store, "d", "cline", &home.join("gone"));
+    let empty = view(&store);
+    assert_eq!(empty["saved"], false);
+    assert_eq!(empty["need"], serde_json::json!({"app":false,"bot":false}));
+    assert_eq!(state(&empty, "codex"), "not_needed");
     let secret = "token-value-never-reported";
-    fs::write(app.join("local/connections.json"), secret)?;
-    let view = states(&store);
-    assert_eq!(state(&view, "codex")["state"], "configured");
-    assert!(!view.to_string().contains(secret));
+    fs::write(codex.join("local/connections.json"), secret)?;
+    // Guides, templates, logs and empty files do not count as configured.
+    fs::write(other.join("local/README.md"), "guide")?;
+    fs::write(other.join("local/connections.json.example"), "{}")?;
+    fs::write(other.join("local/agentport.log"), "log")?;
+    fs::write(other.join("local/connections.json"), "")?;
+    fs::create_dir_all(other.join("local/runtime"))?;
+    let suggested = view(&store);
+    assert_eq!(suggested["saved"], false);
     assert_eq!(
-        fs::read_to_string(app.join("local/connections.json"))?,
+        suggested["need"],
+        serde_json::json!({"app":true,"bot":false})
+    );
+    assert_eq!(state(&suggested, "codex"), "configured");
+    assert_eq!(state(&suggested, "workbuddy"), "pending");
+    assert_eq!(state(&suggested, BOT_TOOL), "not_needed");
+    assert_eq!(state(&suggested, "cline"), "offline");
+    assert!(!suggested.to_string().contains(secret));
+    set_private_config(
+        &store,
+        "s",
+        Need {
+            app: false,
+            bot: true,
+        },
+    )?;
+    let saved = view(&store);
+    assert_eq!(saved["saved"], true);
+    assert_eq!(state(&saved, "codex"), "not_needed");
+    assert_eq!(state(&saved, BOT_TOOL), "pending");
+    assert_eq!(
+        fs::read_to_string(codex.join("local/connections.json"))?,
         secret
     );
-    assert!(!bot.join("local").exists());
+    assert!(bot.join("local").read_dir()?.next().is_none());
     Ok(())
 }
 
 #[test]
-fn unsafe_or_unknown_declarations_are_ignored() -> Result<()> {
-    let (temp, store, central) = fixture();
-    let app = temp.path().join("app/skills/remote");
-    fs::create_dir_all(&app)?;
-    target(&store, "a", "codex", &app);
-    for raw in [
-        r#"{"schemaVersion":2,"requires":{"app":["local/a"]}}"#,
-        r#"{"schemaVersion":1,"requires":{"app":["../outside"]}}"#,
-        r#"{"schemaVersion":1,"requires":{"app":["/absolute"]}}"#,
-        r#"{"schemaVersion":1,"requires":{"app":["local\\a"]}}"#,
-        r#"{"schemaVersion":1,"requires":{"app":["local/a:stream"]}}"#,
-        r#"{"schemaVersion":1,"requires":{"app":[""]}}"#,
-        r#"{"schemaVersion":1,"requires":{"app":["local/a"],"other":["x"]}}"#,
-        r#"{"schemaVersion":1,"requires":{"app":["local/a"]},"copyKeys":true}"#,
-        r#"{"schemaVersion":1,"setup":{"doc":"../README.md"}}"#,
-        "not json",
-    ] {
-        fs::write(central.join(DECLARATION), raw)?;
-        let view = states(&store);
-        assert_eq!(view["declared"], true, "{raw}");
-        assert_eq!(view["valid"], false, "{raw}");
-        assert_eq!(view["targets"], serde_json::json!([]), "{raw}");
-    }
-    let many: Vec<String> = (0..17).map(|i| format!("local/{i}")).collect();
-    fs::write(
-        central.join(DECLARATION),
-        serde_json::json!({"schemaVersion":1,"requires":{"app":many}}).to_string(),
-    )?;
-    assert_eq!(states(&store)["valid"], false);
-    // A missing setup document is dropped instead of pointing at nothing.
-    fs::write(
-        central.join(DECLARATION),
-        r#"{"schemaVersion":1,"requires":{"app":["local/a"]},"setup":{"doc":"docs/missing.md"}}"#,
-    )?;
-    let view = states(&store);
-    assert_eq!(view["valid"], true);
-    assert_eq!(view["setupDoc"], serde_json::Value::Null);
+fn an_explicit_none_overrides_the_suggestion_and_unknown_skills_fail() -> Result<()> {
+    let (temp, store, _) = fixture();
+    let copy = temp.path().join("a/remote");
+    fs::create_dir_all(copy.join(FOLDER))?;
+    fs::write(copy.join("local/key.json"), "x")?;
+    target(&store, "a", "codex", &copy);
+    assert_eq!(view(&store)["need"]["app"], true);
+    set_private_config(&store, "s", Need::default())?;
+    let none = view(&store);
+    assert_eq!(none["saved"], true);
+    assert_eq!(none["need"], serde_json::json!({"app":false,"bot":false}));
+    assert!(private_config(&store, "missing").is_err());
+    assert!(set_private_config(&store, "missing", Need::default()).is_err());
+    assert_eq!(view(&store)["saved"], true);
     Ok(())
 }
 
@@ -150,14 +140,18 @@ fn unsafe_or_unknown_declarations_are_ignored() -> Result<()> {
 #[test]
 fn linked_copies_are_not_reported_as_missing() -> Result<()> {
     let (temp, store, central) = fixture();
-    let link = temp.path().join("app/skills/remote");
+    let link = temp.path().join("app/remote");
     fs::create_dir_all(link.parent().unwrap())?;
     std::os::unix::fs::symlink(&central, &link)?;
     target(&store, "a", "codex", &link);
-    fs::write(
-        central.join(DECLARATION),
-        r#"{"schemaVersion":1,"requires":{"app":["local/a"]}}"#,
+    set_private_config(
+        &store,
+        "s",
+        Need {
+            app: true,
+            bot: false,
+        },
     )?;
-    assert_eq!(states(&store)["targets"][0]["state"], "linked");
+    assert_eq!(view(&store)["targets"][0]["state"], "linked");
     Ok(())
 }

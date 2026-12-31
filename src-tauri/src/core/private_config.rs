@@ -1,54 +1,31 @@
-//! Per-copy private configuration declared by a Skill. Each location keeps its
-//! own keys. Only the presence of the declared entries is checked; their
-//! contents are never read, copied or reported.
+//! Per-copy private configuration. Hub keeps its own list of Skills whose
+//! copies each need their own `local/` folder, so no Skill file has to change.
+//! Only file names and sizes are checked; contents are never read or copied.
 use super::{
     bot_sync::TOOL as BOT_TOOL,
     skill_store::{SkillStore, SkillTargetRecord},
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    io::Read,
-    path::{Component, Path},
-};
+use std::{collections::BTreeMap, fs, path::Path, sync::Mutex};
 
-pub const DECLARATION: &str = "skill-private.json";
-const LIMIT: u64 = 64 * 1024;
-const MAX_ENTRIES: usize = 16;
+const KEY: &str = "private_config_v1";
+pub const FOLDER: &str = "local";
+static LOCK: Mutex<()> = Mutex::new(());
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Declaration {
-    schema_version: u32,
-    #[serde(default)]
-    requires: Requires,
-    setup: Option<Setup>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Requires {
-    #[serde(default)]
-    app: Vec<String>,
-    #[serde(default)]
-    bot: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Setup {
-    doc: String,
-    section: Option<String>,
+/// Which kinds of copies need their own private folder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Need {
+    pub app: bool,
+    pub bot: bool,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrivateConfig {
-    declared: bool,
-    valid: bool,
-    setup_doc: Option<String>,
-    setup_section: Option<String>,
+    need: Need,
+    /// False while `need` is only a suggestion from existing copies.
+    saved: bool,
     targets: Vec<CopyState>,
 }
 
@@ -58,71 +35,24 @@ pub struct CopyState {
     tool: String,
     instance: String,
     path: String,
+    bot: bool,
     state: &'static str,
-    missing: Vec<String>,
 }
 
-impl PrivateConfig {
-    fn empty(declared: bool, valid: bool) -> Self {
-        Self {
-            declared,
-            valid,
-            setup_doc: None,
-            setup_section: None,
-            targets: vec![],
-        }
-    }
+// Guides, templates and logs often ship in `local/` and are no proof of setup.
+fn key_file(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    !(name.ends_with(".md") || name.ends_with(".log") || name.contains("example"))
 }
 
-/// A forward-slash path below the Skill folder, without drive, stream or parent parts.
-fn relative(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 200
-        && !value.contains(['\\', ':'])
-        && !value.chars().any(char::is_control)
-        && Path::new(value)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)))
-}
-
-fn load(dir: &Path) -> Result<Option<Declaration>> {
-    let path = dir.join(DECLARATION);
-    let meta = match fs::symlink_metadata(&path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).context("Read private declaration"),
+fn has_keys(root: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(root.join(FOLDER)) else {
+        return false;
     };
-    ensure!(
-        meta.is_file() && meta.len() <= LIMIT,
-        "Invalid private declaration"
-    );
-    let mut bytes = Vec::new();
-    fs::File::open(&path)?
-        .take(LIMIT + 1)
-        .read_to_end(&mut bytes)?;
-    let text = std::str::from_utf8(&bytes)?;
-    let doc: Declaration = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
-    ensure!(doc.schema_version == 1, "Unsupported private declaration");
-    ensure!(
-        doc.requires.app.len() + doc.requires.bot.len() <= MAX_ENTRIES
-            && doc
-                .requires
-                .app
-                .iter()
-                .chain(&doc.requires.bot)
-                .all(|e| relative(e)),
-        "Invalid private entry"
-    );
-    if let Some(setup) = &doc.setup {
-        ensure!(relative(&setup.doc), "Invalid setup document");
-        ensure!(
-            setup.section.as_deref().is_none_or(|s| !s.trim().is_empty()
-                && s.len() <= 200
-                && !s.chars().any(char::is_control)),
-            "Invalid setup section"
-        );
-    }
-    Ok(Some(doc))
+    entries.flatten().any(|entry| {
+        key_file(&entry.file_name().to_string_lossy())
+            && fs::metadata(entry.path()).is_ok_and(|m| m.is_file() && m.len() > 0)
+    })
 }
 
 fn redirected(meta: &fs::Metadata) -> bool {
@@ -136,85 +66,86 @@ fn redirected(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
-// A link may point at a key kept elsewhere, so follow it; empty entries do not count.
-fn present(path: &Path) -> bool {
-    match fs::metadata(path) {
-        Ok(meta) if meta.is_file() => meta.len() > 0,
-        Ok(meta) if meta.is_dir() => fs::read_dir(path).is_ok_and(|mut e| e.next().is_some()),
-        _ => false,
-    }
-}
-
-fn inspect(target: &SkillTargetRecord, required: &[String]) -> (&'static str, Vec<String>) {
-    if required.is_empty() {
-        return ("not_needed", vec![]);
+fn inspect(target: &SkillTargetRecord, needed: bool) -> &'static str {
+    if !needed {
+        return "not_needed";
     }
     let root = Path::new(&target.target_path);
     match fs::symlink_metadata(root) {
-        // A linked copy shares the private files of its link target.
-        Ok(meta) if redirected(&meta) => return ("linked", vec![]),
-        Ok(meta) if meta.is_dir() && target.status != "disabled" => {}
-        _ => return ("offline", vec![]),
+        // A linked copy shares the private folder of its link target.
+        Ok(meta) if redirected(&meta) => "linked",
+        Ok(meta) if meta.is_dir() && target.status != "disabled" => {
+            if has_keys(root) {
+                "configured"
+            } else {
+                "pending"
+            }
+        }
+        _ => "offline",
     }
-    let missing: Vec<String> = required
-        .iter()
-        .filter(|entry| !present(&root.join(entry)))
-        .cloned()
-        .collect();
-    let state = if missing.is_empty() {
-        "configured"
-    } else {
-        "pending"
-    };
-    (state, missing)
+}
+
+fn load(store: &SkillStore) -> Result<BTreeMap<String, Need>> {
+    match store.get_setting(KEY)? {
+        Some(raw) => Ok(serde_json::from_str(&raw)?),
+        None => Ok(BTreeMap::new()),
+    }
+}
+
+fn suggest(targets: &[SkillTargetRecord]) -> Need {
+    let mut need = Need::default();
+    for target in targets {
+        let root = Path::new(&target.target_path);
+        if fs::symlink_metadata(root).is_ok_and(|m| m.is_dir() && !redirected(&m)) && has_keys(root)
+        {
+            if target.tool == BOT_TOOL {
+                need.bot = true;
+            } else {
+                need.app = true;
+            }
+        }
+    }
+    need
 }
 
 pub fn private_config(store: &SkillStore, skill_id: &str) -> Result<PrivateConfig> {
-    let skill = store
+    store
         .get_skill_by_id(skill_id)?
         .with_context(|| format!("SKILL_NOT_FOUND|{skill_id}"))?;
-    let central = Path::new(&skill.central_path);
-    let doc = match load(central) {
-        Ok(Some(doc)) => doc,
-        Ok(None) => return Ok(PrivateConfig::empty(false, true)),
-        Err(e) => {
-            log::warn!("[private] {} declaration ignored: {e:#}", skill.name);
-            return Ok(PrivateConfig::empty(true, false));
-        }
-    };
-    let requires = doc.requires;
-    let (setup_doc, setup_section) = match doc.setup {
-        Some(setup) if fs::metadata(central.join(&setup.doc)).is_ok_and(|m| m.is_file()) => {
-            (Some(setup.doc), setup.section)
-        }
-        _ => (None, None),
-    };
-    let targets = store
-        .list_skill_targets(skill_id)?
+    let targets = store.list_skill_targets(skill_id)?;
+    let saved = load(store)?.get(skill_id).copied();
+    let need = saved.unwrap_or_else(|| suggest(&targets));
+    let targets = targets
         .iter()
         .map(|target| {
-            let required = if target.tool == BOT_TOOL {
-                &requires.bot
-            } else {
-                &requires.app
-            };
-            let (state, missing) = inspect(target, required);
+            let bot = target.tool == BOT_TOOL;
             CopyState {
                 tool: target.tool.clone(),
                 instance: target.instance.clone(),
                 path: target.target_path.clone(),
-                state,
-                missing,
+                bot,
+                state: inspect(target, if bot { need.bot } else { need.app }),
             }
         })
         .collect();
     Ok(PrivateConfig {
-        declared: true,
-        valid: true,
-        setup_doc,
-        setup_section,
+        need,
+        saved: saved.is_some(),
         targets,
     })
+}
+
+/// Record the choice, including "none", so a suggestion never overrides it.
+pub fn set_private_config(store: &SkillStore, skill_id: &str, need: Need) -> Result<()> {
+    store
+        .get_skill_by_id(skill_id)?
+        .with_context(|| format!("SKILL_NOT_FOUND|{skill_id}"))?;
+    let _guard = LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Private configuration busy"))?;
+    let mut list = load(store)?;
+    list.insert(skill_id.to_owned(), need);
+    store.set_setting(KEY, &serde_json::to_string(&list)?)
 }
 
 #[cfg(test)]

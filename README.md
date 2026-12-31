@@ -4,7 +4,7 @@
 
 # Skills Hub Plus
 
-**v2.13.0** · 2026-12-31 · [Changelog](CHANGELOG.md) · [Usage statistics](#usage-statistics) · [Sync status](#sync-status)
+**v2.13.1** · 2026-12-31 · [Changelog](CHANGELOG.md) · [Usage statistics](#usage-statistics) · [Sync status](#sync-status)
 
 Skills Hub Plus is a Tauri and React desktop app. Manage Skills in one library, choose which tools, bots and accounts receive copies, and check local records to see which Skills actually loaded.
 
@@ -170,17 +170,8 @@ An orange exclamation mark identifies an unmanaged namesake outside the sync tot
 
 **Bot management → Bot engine visibility** lists the Skill folders each Orca Bot scans under its current engine's published discovery rules: the Bot folder and project paths, plus shared user folders such as `~/.agents/skills` (Codex and OpenCode) and `~/.claude/skills` (OpenCode and Claude). It flags several copies with one name, Skills visible to one engine only and Skills that need a per-Bot binding but sit in a shared folder. When a Bot's engine differs from the one last reviewed, a notice appears and the check reflects the new engine. The view reads folder names only. Paths Orca passes through its own configuration are not included.
 
-A Skill can declare per-copy private configuration in `skill-private.json` at its root. Keys stay in each copy and are never copied between copies, so one leaked token can be revoked without touching the others. The Skill detail page marks each copy as configured or needing setup and links the setup guide. Only the presence of the declared entries is checked; their contents are not read.
+Skills that keep keys in each copy's `local/` folder can be marked on the Skill detail page under **Private configuration**: not needed, app copies, Bot copies or both. The list is stored in Skills Hub, so no Skill file changes. Each copy is shown as configured or needing setup, with a link to the Skill's `SKILL.md`. A copy counts as configured when `local/` holds a non-empty file other than a guide, example or log. Contents are never read, and keys are never copied between copies, so one leaked token can be revoked on its own. Until you choose, Skills Hub suggests a setting from copies that already have keys.
 
-```json
-{
-  "schemaVersion": 1,
-  "requires": { "app": ["local/connections.json"], "bot": [] },
-  "setup": { "doc": "SKILL.md", "section": "New Client Token Provisioning" }
-}
-```
-
-`app` applies to software and account copies, `bot` to Bot copies. Paths are relative, use `/` and cannot leave the Skill folder. Keep the declared files covered by `.skillignore` so sync leaves them in place.
 Open **Bot management → Bot runtime bindings** to check assigned native copies. The check compares the Bot ID, folder and current engine with local binding fields. It never runs Skill scripts, tests connections or grants access. A match does not establish which version a session loaded.
 
 **Automatically manage verified older copies** is off by default. On discovery, an existing, unassigned copy must match a saved historical baseline across all public files. Its plain three-part version must be older, the library must match the current baseline and active copies must agree. The app checks twice and saves public files and exclusion rules under `historical-skill-backups/<id>/<skill>` next to the database before updating and linking that location. Private files stay in place. Unknown edits, version suffixes, separate version manifests and explicitly detached targets require review. To recover, turn off the option, pause sync and compare the backup with the affected copy before restoring it.

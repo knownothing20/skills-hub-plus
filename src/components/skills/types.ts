@@ -434,18 +434,17 @@ export type BotEngineView = {
   shared: string[]
   issues: BotEngineIssue[]
 }
+export type PrivateNeed = { app: boolean; bot: boolean }
 export type PrivateCopyState = {
   tool: string
   instance: string
   path: string
+  bot: boolean
   state: 'configured' | 'pending' | 'not_needed' | 'offline' | 'linked'
-  missing: string[]
 }
 export type PrivateConfig = {
-  declared: boolean
-  valid: boolean
-  setupDoc: string | null
-  setupSection: string | null
+  need: PrivateNeed
+  saved: boolean
   targets: PrivateCopyState[]
 }
 export type BotRules = { follow: boolean; include: string[]; exclude: string[] }
