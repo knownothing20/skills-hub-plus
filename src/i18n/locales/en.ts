@@ -1094,7 +1094,7 @@ export default {
   delete: {
     confirmPrefix: 'Remove or delete ',
     confirmSuffix: '?',
-    warningRemoveFromTools: 'Move to Trash: Completely moves central copy and all tool copies to Trash',
+    warningRemoveFromTools: 'Move to Trash: Moves the central copy and every copy Skills Hub distributed to Trash. If the Skill was taken over from an original in an app, that original is kept and added to the ignored list so it is not managed again. You can remove it from the list in Settings',
     warningDeleteFromHub: 'Ignore Skill: Deletes central copy but keeps local tool copies; automatically ignored in future scans',
     confirmButton: 'Move to Trash',
     ignoreButton: 'Ignore (Keep in Tools)',

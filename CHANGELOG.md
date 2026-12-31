@@ -3,6 +3,8 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+## [2.13.2] - 2026-12-31
+- Moving a Skill to Trash no longer brings it back on the next scan when it was taken over from an original in an app. The original is kept and added to the ignored list, which can be undone in Settings. The confirmation dialog now says so.
 ## [2.13.1] - 2026-12-31
 - Private configuration is now set per Skill on its detail page and stored in Skills Hub instead of a `skill-private.json` file in each Skill. Every copy's `local/` folder is checked for a key file, and existing copies with keys produce a suggested setting.
 ## [2.13.0] - 2026-12-31

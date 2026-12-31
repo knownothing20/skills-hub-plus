@@ -839,3 +839,17 @@ fn open_target_keeps_a_path_that_does_not_exist_yet() {
     let missing = dir.path().join("not-created-yet");
     assert_eq!(open_commands::resolve_open_target(&missing), missing);
 }
+
+#[test]
+fn removing_a_skill_with_a_kept_original_stops_automatic_adoption() {
+    use crate::core::onboarding::{load_ignored_skills, remove_ignored_skill};
+    let (_dir, store) = make_store();
+    skill_commands::exclude_kept_original(&store, "linked-only", false).unwrap();
+    assert!(load_ignored_skills(&store).unwrap().is_empty());
+    for _ in 0..2 {
+        skill_commands::exclude_kept_original(&store, "kept-original", true).unwrap();
+    }
+    assert_eq!(load_ignored_skills(&store).unwrap(), ["kept-original"]);
+    remove_ignored_skill(&store, "kept-original").unwrap();
+    assert!(load_ignored_skills(&store).unwrap().is_empty());
+}

@@ -1044,7 +1044,7 @@ export default {
   delete: {
     confirmPrefix: '将 ',
     confirmSuffix: ' 移出或删除？',
-    warningRemoveFromTools: '【彻底移到垃圾篓】：母库与所有软件里的对应副本都会移到垃圾篓',
+    warningRemoveFromTools: '【移到垃圾篓】：母库和 Skills Hub 分发的副本都会移到垃圾篓。若此 Skill 是从某个软件里的原件接管来的，原件会保留，并加入忽略名单，以后不再自动接管，可在设置里取消忽略',
     warningDeleteFromHub: '【屏蔽该技能】：删除母库副本，各软件自备的本地文件完整保留；后续扫描自动忽略',
     confirmButton: '移到垃圾篓',
     ignoreButton: '屏蔽（保留软件副本）',

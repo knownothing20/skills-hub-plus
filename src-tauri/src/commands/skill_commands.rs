@@ -516,9 +516,10 @@ pub async fn delete_managed_skill(
         // Validate every target before moving anything. This prevents a corrupt
         // database row from turning a delete into an arbitrary filesystem move.
         let mut targets = store.list_skill_targets(&skillId)?;
-        if let Some(original) = store.get_setting(&format!("local_adopted:{skillId}"))? {
+        let original = store.get_setting(&format!("local_adopted:{skillId}"))?;
+        if let Some(original) = &original {
             // Removing management must never recycle the user's original.
-            targets.retain(|target| target.id != original);
+            targets.retain(|target| target.id != *original);
         }
         for target in &targets {
             validated_managed_target(&store, target, &skill.name)?;
@@ -557,11 +558,27 @@ pub async fn delete_managed_skill(
             );
         }
 
+        exclude_kept_original(&store, &skill.name, original.is_some()).context(
+            "REMOVED_NOT_EXCLUDED|Skill removed but its kept original may be managed again",
+        )?;
         Ok::<_, anyhow::Error>(())
     })
     .await
     .map_err(|err| err.to_string())?
     .map_err(format_anyhow_error)
+}
+
+/// The kept original would be adopted again by the next scan, so record the
+/// removal the same way as blocking. It can be undone from the ignored list.
+pub(crate) fn exclude_kept_original(
+    store: &SkillStore,
+    name: &str,
+    kept: bool,
+) -> anyhow::Result<()> {
+    if kept {
+        crate::core::onboarding::add_ignored_skill(store, name)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
