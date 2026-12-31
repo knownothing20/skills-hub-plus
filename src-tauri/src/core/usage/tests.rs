@@ -77,17 +77,22 @@ fn backfilled_test_survives_an_unmarked_replay_and_preserves_the_latest_time() -
           (4098,'s','tool-call','{"observedAt":1799999999900,"body":{"name":"skill","callId":"one","input":{"name":"demo"},"state":"completed"}}');
         PRAGMA query_only=ON;
     "#)?;
-    for mode in [
-        history::Mode::Recent,
-        history::Mode::Auto,
-        history::Mode::Recent,
+    // As in gather(), select the source before advancing its scan cursor.
+    history::select_source(&mut cache, "Orca", Path::new("history"))?;
+    for (mode, expected, low) in [
+        (history::Mode::Recent, "loaded", 2_i64),
+        (history::Mode::Auto, "test", 0),
+        (history::Mode::Recent, "test", 0),
     ] {
         update(&mut cache, &db, Source::Orca, mode, NOW)?;
+        let state: (String, i64, i64, i64) = cache.query_row(
+            "SELECT kind,at,low,(SELECT count(*) FROM events)
+             FROM events JOIN progress USING(app) WHERE app='Orca'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        assert_eq!(state, (expected.to_owned(), NOW - 100, low, 1));
     }
-    let state: (String, i64) = cache.query_row("SELECT kind,at FROM events", [], |r| {
-        Ok((r.get(0)?, r.get(1)?))
-    })?;
-    assert_eq!(state, ("test".to_owned(), NOW - 100));
     Ok(())
 }
 
