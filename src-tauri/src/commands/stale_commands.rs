@@ -8,6 +8,7 @@ use crate::core::stale_copies::{
     auto_refresh_stale_copies_enabled, refresh_stale_copy, scan_stale_copy_targets,
     set_auto_refresh_stale_copies, startup_stale_refresh, StaleCopyStatus,
 };
+use crate::core::{local_adoption, safe_fs};
 
 use super::common::format_anyhow_error;
 
@@ -51,6 +52,27 @@ where
         .await
         .map_err(|err| err.to_string())?
         .map_err(format_anyhow_error)
+}
+
+#[tauri::command]
+pub async fn get_historical_upgrade(store: State<'_, SkillStore>) -> Result<bool, String> {
+    with_store(store, local_adoption::history_enabled).await
+}
+
+#[tauri::command]
+pub async fn set_historical_upgrade(
+    store: State<'_, SkillStore>,
+    enabled: bool,
+) -> Result<bool, String> {
+    with_store(store, move |store| {
+        let _mutation = safe_fs::lock_central_mutation()?;
+        store.set_setting(
+            local_adoption::UPGRADE_HISTORY,
+            if enabled { "true" } else { "false" },
+        )?;
+        Ok(enabled)
+    })
+    .await
 }
 
 #[tauri::command]

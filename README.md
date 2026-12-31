@@ -168,6 +168,8 @@ An orange exclamation mark identifies an unmanaged namesake outside the sync tot
 
 ## Sync status
 
+**Automatically manage verified older copies** is off by default. On discovery, an existing, unassigned copy must match a saved historical baseline across all public files. Its plain three-part version must be older, the library must match the current baseline and active copies must agree. The app checks twice and saves public files and exclusion rules under `historical-skill-backups/<id>/<skill>` next to the database before updating and linking that location. Private files stay in place. Unknown edits, version suffixes, separate version manifests and explicitly detached targets require review. To recover, turn off the option, pause sync and compare the backup with the affected copy before restoring it.
+
 The dashboard and health bar both count native bot copies, including Skills assigned only to bots. The synced count includes each Skill with at least one healthy target. The broken count tracks individual targets. A Skill with one healthy copy and one broken copy contributes one to each count.
 
 To check which version a bot loaded, filter **Usage** by bot and select the Skill. Sync status describes installed copies. Only an event with version metadata can confirm the recorded version.

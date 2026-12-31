@@ -123,7 +123,7 @@ fn regular_file(path: &Path) -> bool {
 }
 
 // Check from the volume down to avoid traversing a redirected parent.
-fn plain_directory(path: &Path) -> bool {
+pub(super) fn plain_directory(path: &Path) -> bool {
     if !path.is_absolute() {
         return false;
     }

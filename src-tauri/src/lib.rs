@@ -645,6 +645,8 @@ pub fn run() {
             commands::run_startup_stale_refresh,
             commands::get_auto_refresh_stale_copies,
             commands::set_auto_refresh_stale_copies_cmd,
+            commands::get_historical_upgrade,
+            commands::set_historical_upgrade,
             commands::get_tool_skill_whitelist,
             commands::set_tool_skill_whitelist,
             commands::install_local,

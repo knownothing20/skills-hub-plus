@@ -580,6 +580,8 @@ export default {
     autoRefreshEnabledToast: 'Auto-refresh on startup enabled',
     autoRefreshDisabledToast: 'Startup auto-refresh is off. Deferred skills appear under Awaiting review.',
     autoRefreshLabel: 'Auto-refresh stale copies on startup',
+    historyLabel: 'Automatically manage verified older copies',
+    historyHint: 'Off by default. When an unmanaged older copy matches a previous baseline and all active copies agree with the library, back up its public files, update it and link it in place. Keep private files and skip app variants and unknown edits.',
     autoRefreshHint:
       'Only refreshes copies that are clearly behind with no extra files; edited copies are never touched. Previous snapshots live in backup\\stale-copies, one per skill.',
   },

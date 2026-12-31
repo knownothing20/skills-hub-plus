@@ -33,6 +33,47 @@ import { APP_BUILD_LABEL, APP_VERSION_LABEL } from '../../buildInfo'
 
 const PROJECT_REPOSITORY_URL = 'https://github.com/mcncarl/skills-hub'
 
+function HistoricalUpgrade({ t }: { t: TFunction }) {
+  const [enabled, setEnabled] = useState<boolean | null>(null)
+  const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    let active = true
+    void invokeTauri<boolean>('get_historical_upgrade')
+      .then(value => { if (active) setEnabled(value) })
+      .catch(err => { if (active) toast.error(String(err)) })
+    return () => { active = false }
+  }, [])
+
+  async function toggle() {
+    if (enabled === null || saving) return
+    setSaving(true)
+    try {
+      setEnabled(await invokeTauri<boolean>('set_historical_upgrade', { enabled: !enabled }))
+    } catch (err) {
+      toast.error(String(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="settings-field">
+      <label className="settings-label" htmlFor="historical-upgrade">{t('stale.historyLabel')}</label>
+      <button
+        id="historical-upgrade"
+        type="button"
+        className={`settings-toggle${enabled ? ' checked' : ''}`}
+        aria-pressed={enabled ?? false}
+        disabled={enabled === null || saving}
+        onClick={() => void toggle()}
+      >
+        <span className="settings-toggle-knob" />
+      </button>
+      <div className="settings-helper">{t('stale.historyHint')}</div>
+    </div>
+  )
+}
+
 type SettingsPageProps = {
   isTauri: boolean
   language: string
@@ -766,6 +807,7 @@ const SettingsPage = ({
                 </button>
                 <div className="settings-helper">{t('stale.autoRefreshHint')}</div>
               </div>
+              {isTauri && <HistoricalUpgrade t={t} />}
             </section>
 
             <section className="settings-card">

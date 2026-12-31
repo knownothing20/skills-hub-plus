@@ -29,6 +29,17 @@ pub fn sync_dir_copy_with_overwrite(
     target: &Path,
     overwrite: bool,
 ) -> Result<SyncOutcome> {
+    copy_and_commit(guard, source, target, overwrite, || Ok(()))
+}
+
+/// Keep the previous tree recoverable until the binding transaction succeeds.
+pub(super) fn copy_and_commit(
+    guard: &PeerSyncGuard,
+    source: &Path,
+    target: &Path,
+    overwrite: bool,
+    commit: impl FnOnce() -> Result<()>,
+) -> Result<SyncOutcome> {
     // Never treat unreadable exclusions as an empty list before replacing a copy.
     read_ignore_rules(source)?;
     let mut trashed_previous = None;
@@ -66,7 +77,8 @@ pub fn sync_dir_copy_with_overwrite(
     let copied = ensure_parent_dir(target)
         .and_then(|()| copy_dir_recursive(source, target))
         .and_then(|()| restore_private_entries(&preserved))
-        .and_then(|()| carry_over_skillignore(guard, source, target));
+        .and_then(|()| carry_over_skillignore(guard, source, target))
+        .and_then(|_| commit());
     if let Err(err) = copied {
         // A partial restore may already have moved secrets into the new tree.
         // Recover them into staging before displacing that tree, then put them

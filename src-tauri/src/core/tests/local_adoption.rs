@@ -181,6 +181,103 @@ use std::time::{Duration, Instant};
 const DELAY: Duration = Duration::from_secs(2);
 
 #[test]
+fn historical_upgrade_requires_opt_in_exact_history_and_stability() -> Result<()> {
+    let (tmp, store, central, source) = fixture()?;
+    let home = tmp.path();
+    let tool = custom_origin(&store, home, &source.path)?;
+    fs::rename(&source.path, home.join("parked"))?;
+    let live = central.join("example");
+    fs::create_dir(&live)?;
+    let entry = |v: &str| {
+        format!("---\nname: example\ndescription: Test\nmetadata:\n  version: \"{v}\"\n---\n")
+    };
+    for (dir, version) in [(&live, "1.10.0"), (&tool, "1.9.0")] {
+        fs::write(dir.join("SKILL.md"), entry(version))?;
+        fs::write(dir.join(".skillignore"), "local/\n")?;
+    }
+    fs::write(live.join("shared"), "current")?;
+    fs::create_dir(tool.join("local"))?;
+    fs::write(tool.join("local/settings"), "private")?;
+    installer::register_central(&store, &central, "example", false)?;
+    let skill = store.list_skills()?.remove(0);
+    let current = safe_content(&live)?;
+    let baseline: Vec<_> = current
+        .clone()
+        .into_iter()
+        .map(|(rel, (hash, size))| (rel, hash, size))
+        .collect();
+    store.replace_skill_baseline(&skill.id, &baseline)?;
+    let old = safe_content(&tool)?;
+    let mut scan = OriginScan::default();
+    let start = Instant::now();
+    let mut observe = |step| scan.observe_at(&store, home, &central, start + DELAY * step, DELAY);
+    assert!(!history_enabled(&store)?);
+    store.set_setting(UPGRADE_HISTORY, "true")?;
+    assert_eq!(observe(0)?, 0);
+    assert_eq!(observe(1)?, 0);
+    store.push_baseline_history(&skill.id, &peer_sync::snapshot_fingerprint(&old), 5)?;
+    store.set_setting(UPGRADE_HISTORY, "false")?;
+    assert_eq!(observe(2)?, 0);
+    assert_eq!(observe(3)?, 0);
+    store.set_setting(UPGRADE_HISTORY, "true")?;
+    assert_eq!(observe(4)?, 0);
+    fs::write(tool.join("shared"), "local edit")?;
+    assert_eq!(observe(5)?, 0);
+    assert_eq!(observe(6)?, 0);
+    assert!(!home.join("historical-skill-backups").exists());
+    fs::write(tool.join("shared"), "first")?;
+    assert_eq!(observe(7)?, 0);
+    assert_eq!(observe(8)?, 1);
+    assert_eq!(safe_content(&tool)?, current);
+    assert_eq!(fs::read_to_string(tool.join("local/settings"))?, "private");
+    let saved = fs::read_dir(home.join("historical-skill-backups"))?
+        .next()
+        .unwrap()?
+        .path()
+        .join("example");
+    assert_eq!(safe_content(&saved)?, old);
+    assert!(!saved.join("local").exists());
+    assert_eq!(store.list_skill_targets(&skill.id)?.len(), 1);
+    assert_eq!(observe(9)?, 0);
+    Ok(())
+}
+
+#[test]
+fn historical_upgrade_skips_variants_equal_newer_and_ambiguous_versions() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let entry = |v: &str| format!("---\nversion: {v}\n---\n").into_bytes();
+    let eligible = |v: &str| history::older_entry(dir, &entry(v), dir, &entry("1.10.0"));
+    assert!(eligible("1.9.0"));
+    for version in ["1.10.0", "2.0.0", "1.0.1-editor.2", "1.2", "1.02.0", ""] {
+        assert!(!eligible(version));
+    }
+    fs::write(dir.join("manifest.json"), "{}")?;
+    assert!(!eligible("1.0.0"));
+    Ok(())
+}
+
+#[test]
+fn rejected_historical_binding_rolls_back_payload_and_private_files() -> Result<()> {
+    let (tmp, store, _, source) = fixture()?;
+    let live = custom_origin(&store, tmp.path(), &source.path)?;
+    fs::write(live.join("shared"), "current")?;
+    fs::write(source.path.join(".skillignore"), "local/\n")?;
+    let guard = peer_sync::lock_peer_sync(&store)?;
+    let error = sync_engine::copy_and_commit(&guard, &live, &source.path, true, || {
+        anyhow::bail!("rejected binding")
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "rejected binding");
+    assert_eq!(fs::read_to_string(source.path.join("shared"))?, "first");
+    assert_eq!(
+        fs::read_to_string(source.path.join("local/settings"))?,
+        "private"
+    );
+    Ok(())
+}
+
+#[test]
 fn automatic_bot_registration_waits_for_payload_and_rechecks_under_lock() -> Result<()> {
     let (tmp, store, central, source) = fixture()?;
     let home = tmp.path();

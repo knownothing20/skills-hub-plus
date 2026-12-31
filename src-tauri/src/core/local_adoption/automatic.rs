@@ -12,16 +12,21 @@ use std::{
 // A profile can change owner in place. A change to the account, provider,
 // rules or public payload restarts the stability interval.
 #[derive(PartialEq)]
-struct Observation {
+pub(super) struct Observation {
     kind: String,
     key: String,
     identity: String,
     provider: String,
-    rules: String,
-    fingerprint: String,
+    pub(super) rules: String,
+    pub(super) fingerprint: String,
+    pub(super) upgrade_to: Option<String>,
 }
 
 impl Observation {
+    pub(super) fn destination(&self) -> &str {
+        self.upgrade_to.as_deref().unwrap_or(&self.fingerprint)
+    }
+
     fn read(source: &LocalSkill) -> Result<Self> {
         ensure!(!source.conflict, "AMBIGUOUS_OWNER");
         match source.kind.as_str() {
@@ -51,6 +56,7 @@ impl Observation {
             provider: source.tool.clone(),
             rules,
             fingerprint: peer_sync::snapshot_fingerprint(&content),
+            upgrade_to: None,
         })
     }
 }
@@ -62,11 +68,14 @@ fn matching(
     central: &Path,
     rows: Vec<LocalSkill>,
     existing: Option<&SkillRecord>,
+    allow_history: bool,
 ) -> Result<Candidates> {
     let mut accepted = BTreeMap::new();
     let mut slots = BTreeSet::new();
     let mut expected = None;
     let mut declared = None;
+    let mut older = BTreeSet::new();
+    let mut history = Vec::new();
     if let Some(skill) = existing {
         let path = safe_fs::direct_skill_child(central, &skill.name)?;
         ensure!(
@@ -76,10 +85,24 @@ fn matching(
         // Most collisions differ in SKILL.md. Avoid hashing their payloads on
         // every event. A matching header alone is never enough to link.
         let bytes = local_inventory::entry_bytes(&path)?;
-        if !rows
-            .iter()
-            .any(|row| local_inventory::entry_bytes(&row.path).is_ok_and(|b| b == bytes))
-        {
+        let mut identical_entry = false;
+        for row in &rows {
+            let Ok(local) = local_inventory::entry_bytes(&row.path) else {
+                continue;
+            };
+            if local == bytes {
+                identical_entry = true;
+            } else if allow_history
+                && row.name == skill.name
+                && super::history::older_entry(&row.path, &local, &path, &bytes)
+            {
+                older.insert(row.path.clone());
+            }
+        }
+        if !older.is_empty() {
+            history = store.get_baseline_history(&skill.id, 5)?;
+        }
+        if !identical_entry && history.is_empty() {
             return Ok(accepted);
         }
         let content = safe_content(&path)?;
@@ -88,6 +111,9 @@ fn matching(
             .into_iter()
             .map(|(rel, hash, size)| (rel, (hash, size)))
             .collect();
+        if baseline.is_empty() {
+            history.clear();
+        }
         ensure!(
             content == baseline
                 || (baseline.is_empty() && store.list_skill_targets(&skill.id)?.is_empty()),
@@ -112,7 +138,7 @@ fn matching(
             slots.insert((row.kind.clone(), row.tool.clone(), row.key.clone())),
             "AMBIGUOUS_SLOT"
         );
-        let sample = match Observation::read(&row) {
+        let mut sample = match Observation::read(&row) {
             Ok(sample) => sample,
             Err(_) if existing.is_some() => continue,
             Err(err) => return Err(err),
@@ -122,7 +148,10 @@ fn matching(
         {
             // Without an authoritative library version, do not pick a winner.
             ensure!(existing.is_some(), "LOCAL_CONFLICT");
-            continue;
+            if !older.contains(&row.path) || !history.contains(&sample.fingerprint) {
+                continue;
+            }
+            sample.upgrade_to = expected.clone();
         }
         accepted.insert(row.path.clone(), (row, sample));
     }
@@ -136,6 +165,7 @@ fn candidates(
     only: Option<&BTreeSet<String>>,
 ) -> Result<Candidates> {
     let skills = store.list_skills()?;
+    let allow_history = super::history_enabled(store).unwrap_or(false);
     let mut groups: BTreeMap<String, Vec<LocalSkill>> = BTreeMap::new();
     for row in local_inventory::candidates_at(store, home, only)? {
         let name = row.name.to_lowercase();
@@ -146,7 +176,7 @@ fn candidates(
         let mut matches = skills.iter().filter(|s| s.name.to_lowercase() == name);
         let existing = matches.next();
         if matches.next().is_none() {
-            match matching(store, central, rows, existing) {
+            match matching(store, central, rows, existing, allow_history) {
                 Ok(group) => result.extend(group),
                 Err(err) => log::debug!("[live] local group skipped: {err:#}"),
             }
@@ -264,7 +294,7 @@ fn register(
         store,
         central,
         &current,
-        Some(&sample.fingerprint),
+        Some(sample),
         existing.as_ref(),
     )
 }

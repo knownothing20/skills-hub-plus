@@ -548,6 +548,8 @@ export default {
     autoRefreshEnabledToast: '已开启启动自动刷新',
     autoRefreshDisabledToast: '已关闭启动自动刷新。暂缓同步的技能会显示在「待复核」中。',
     autoRefreshLabel: '启动时自动刷新落后副本',
+    historyLabel: '自动接管已核实的历史旧版',
+    historyHint: '默认关闭。仅当未托管的旧副本完整匹配历史基线，且母库与已启用的副本一致时，才备份公共文件、更新并关联原位置。保留私有文件，跳过软件专用版和未知改动。',
     autoRefreshHint:
       '只刷新「主 skill 明确较新且副本无独有文件」的目标；改过的副本永远不自动覆盖。旧快照保存在 backup\\stale-copies，每个技能只保留最近一份。',
   },

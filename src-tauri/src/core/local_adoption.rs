@@ -1,5 +1,6 @@
 //! Bind only verified source locations. Automatic discovery never distributes to absent peers.
 mod automatic;
+mod history;
 use super::{
     bot_sync, content_hash, installer,
     local_inventory::{self, LocalSkill},
@@ -16,6 +17,7 @@ use crate::commands::{
 };
 use anyhow::{ensure, Context, Result};
 pub(crate) use automatic::OriginScan;
+pub(crate) use history::{history_enabled, UPGRADE_HISTORY};
 use std::{fs, path::Path};
 use uuid::Uuid;
 
@@ -89,7 +91,7 @@ fn publish_source(
     store: &SkillStore,
     central: &Path,
     source: &LocalSkill,
-    expected: Option<&str>,
+    expected: Option<&automatic::Observation>,
     existing: Option<&SkillRecord>,
 ) -> Result<()> {
     installer::check_central(central)?;
@@ -180,19 +182,16 @@ fn publish_source(
             "TARGET_CHANGED"
         );
     }
-    let apply = || {
+    let apply = |owner: &crate::commands::sync_commands::EnablePathIdentity| {
         let content = safe_content(path)?;
-        if let Some(fingerprint) = expected {
+        if let Some(sample) = expected {
             ensure!(
-                peer_sync::snapshot_fingerprint(&content) == fingerprint,
+                peer_sync::snapshot_fingerprint(&content) == sample.destination(),
                 "LOCAL_CHANGED"
             );
         }
         let commit = || {
-            ensure!(
-                enable_path_identity_matches(path, &original)?,
-                "LOCAL_CHANGED"
-            );
+            ensure!(enable_path_identity_matches(path, owner)?, "LOCAL_CHANGED");
             if source.kind == "account" {
                 ensure!(
                     account_instance(store, source, root)? == target.instance,
@@ -242,10 +241,15 @@ fn publish_source(
             publish_copy(guard, path, central, &live, &content, commit)
         }
     };
-    if existing.is_some() && source.kind == "tool" && safe_content(path).is_ok() {
-        apply()
+    if let Some(sample) = expected.filter(|s| s.upgrade_to.is_some()) {
+        ensure!(existing.is_some(), "LOCAL_CONFLICT");
+        history::upgrade(guard, store, &live, path, sample, &original, || {
+            apply(&capture_enable_path_identity(path)?)
+        })
+    } else if existing.is_some() && source.kind == "tool" && safe_content(path).is_ok() {
+        apply(&original)
     } else {
-        with_private_rules(guard, path, apply)
+        with_private_rules(guard, path, || apply(&original))
     }
 }
 
