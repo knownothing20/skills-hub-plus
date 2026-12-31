@@ -22,6 +22,7 @@ pub use bot_sync as orca;
 pub mod managed_folders;
 pub mod overview;
 pub mod peer_sync;
+pub mod private_config;
 pub mod safe_fs;
 pub mod shared_dirs;
 pub mod skill_files;

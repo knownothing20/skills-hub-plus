@@ -2769,6 +2769,16 @@
   display: grid; grid-template-columns: 1fr 1fr minmax(7em, auto); gap: 10px;
   overflow-wrap: anywhere; border-top: 1px solid var(--border-subtle); padding: 7px 0;
 }
+.bot-binding > ul > li.engine-row { grid-template-columns: 1fr auto minmax(7em, auto); }
+.bot-binding > ul > li.engine-row > small { grid-column: 1 / -1; }
+.bot-binding.engine-switch { display: flex; align-items: center; gap: 10px; }
+.bot-binding.engine-switch > button { margin-left: auto; flex: none; }
+.private-config { margin-bottom: 12px; }
+.private-config > summary { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.private-config-doc {
+  background: none; border: 0; padding: 0; color: var(--accent-primary);
+  text-decoration: underline; cursor: pointer; font: inherit;
+}
 .quick-board .assignment-header, .quick-board .folder-targets { margin: 0; }
 .quick-board .assignment-header { padding-top: 6px; }
 .quick-board .folder-targets { display: contents; }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import FolderTargets from './FolderTargets'
 import BotRuntimeHealth from './BotRuntimeHealth'
+import BotEngineView from './BotEngineView'
 import { Bot, Layers3, RefreshCw } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import { invokeTauri } from '../../hooks/useTauriInvoke'
@@ -183,6 +184,7 @@ export default function BotPanel({ onQuick, t, inventory, onCount }: {
       <Bot size={19} /><div><h3>{t('bots.title')}</h3><p>{t('bots.hint')}</p></div>
       <strong>{data && t('bots.total', { count: data.bots.length })}</strong>
     </header>
+    {data && <BotEngineView data={data} t={t}/>}
     {data && <BotRuntimeHealth data={data} t={t}/>}
     {busy || message ? <p role="status" className={error ? 'orca-warning' : ''}>{busy ? t('bots.working') : t(message)}</p> : null}
     {data ? <BotEditor onQuick={onQuick} key={generation} selectedKey={selectedKey} setSelectedKey={setSelectedKey}

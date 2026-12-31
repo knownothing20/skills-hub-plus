@@ -420,6 +420,34 @@ export type BotRuntimeCheck = {
   skill: string
   state: 'matched' | 'unknown' | 'missing' | 'identity_mismatch' | 'engine_mismatch' | 'invalid' | 'offline'
 }
+export type BotEngineIssue = {
+  skill: string
+  kind: 'duplicate' | 'engine_only' | 'bound_in_shared'
+  sources: string[]
+}
+export type BotEngineView = {
+  botKey: string
+  engine: string
+  seenEngine: string | null
+  knownEngine: boolean
+  readsFolder: boolean
+  shared: string[]
+  issues: BotEngineIssue[]
+}
+export type PrivateCopyState = {
+  tool: string
+  instance: string
+  path: string
+  state: 'configured' | 'pending' | 'not_needed' | 'offline' | 'linked'
+  missing: string[]
+}
+export type PrivateConfig = {
+  declared: boolean
+  valid: boolean
+  setupDoc: string | null
+  setupSection: string | null
+  targets: PrivateCopyState[]
+}
 export type BotRules = { follow: boolean; include: string[]; exclude: string[] }
 export type BotState = 'synced' | 'pending' | 'unavailable' | 'conflict' | 'error'
 export type ManagedBot = {

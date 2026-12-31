@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import PeerStatusBanner from './PeerStatusBanner'
+import PrivateConfigBanner from './PrivateConfigBanner'
 import {
   ArrowLeft,
   ChevronDown,
@@ -727,6 +728,7 @@ const SkillDetailView = ({
             <p className="detail-desc">{skill.description}</p>
           ) : null}
           <PeerStatusBanner skillId={skill.id} />
+          <PrivateConfigBanner skillId={skill.id} onOpenDoc={handleSelectFile} />
         </div>
         <div className="detail-metadata-rail">
           <div className="detail-context-row">

@@ -7,6 +7,8 @@ pub use native::{verify_target, TOOL};
 mod orca;
 #[path = "bot_runtime_health.rs"]
 mod runtime_health;
+#[path = "bot_visibility.rs"]
+mod visibility;
 use super::managed_folders::{self, Folder, Kind};
 use super::{
     central_repo,
@@ -27,6 +29,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
+pub use visibility::{acknowledge_engines, engine_view, EngineView};
 
 const KEY: &str = "orca_assignments_v1";
 static LOCK: Mutex<()> = Mutex::new(());

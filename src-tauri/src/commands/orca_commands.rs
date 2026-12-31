@@ -48,6 +48,29 @@ pub async fn get_bot_runtime_health(
 }
 
 #[tauri::command]
+pub async fn get_bot_engine_view(
+    store: State<'_, SkillStore>,
+) -> Result<Vec<engine::EngineView>, String> {
+    let store = SkillStore::read_only(store.db_path().to_owned());
+    tauri::async_runtime::spawn_blocking(move || engine::engine_view(&store))
+        .await
+        .map_err(|_| "Bot engine view unavailable".to_owned())?
+        .map_err(|_| "Bot engine view unavailable".to_owned())
+}
+
+#[tauri::command]
+pub async fn acknowledge_bot_engines(
+    store: State<'_, SkillStore>,
+    reviewed: std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine::acknowledge_engines(&store, reviewed))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(format_anyhow_error)
+}
+
+#[tauri::command]
 pub async fn bot_overview(store: State<'_, SkillStore>) -> Result<Overview, String> {
     execute(store.inner(), None, false).await
 }

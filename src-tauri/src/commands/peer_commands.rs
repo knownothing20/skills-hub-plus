@@ -26,6 +26,21 @@ pub async fn get_peer_standings(
     .map_err(|e| e.to_string())
 }
 
+/// Read-only: whether each copy has its own declared private configuration.
+#[tauri::command]
+pub async fn get_private_config(
+    skill_id: String,
+    store: State<'_, SkillStore>,
+) -> Result<crate::core::private_config::PrivateConfig, String> {
+    let store = SkillStore::read_only(store.db_path().to_owned());
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::core::private_config::private_config(&store, &skill_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
 /// 对某个技能立刻做一次对等协调（采纳偏离基线的版本并推给其它副本）
 #[tauri::command]
 pub async fn reconcile_skill_now(

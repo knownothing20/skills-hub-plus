@@ -841,3 +841,98 @@ fn multiple_historical_assignments_are_never_merged() -> Result<()> {
         .is_err());
     Ok(())
 }
+fn skill_at(root: &Path, name: &str) -> Result<()> {
+    fs::create_dir_all(root.join(name))?;
+    fs::write(root.join(name).join("SKILL.md"), "---\nname: x\n---\n")?;
+    Ok(())
+}
+fn engine_row(store: &SkillStore, home: &Path, key: &str) -> Result<serde_json::Value> {
+    let rows = serde_json::to_value(visibility::engine_view_in(store, home)?)?;
+    let row = rows
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["botKey"] == key));
+    row.cloned().context("Bot missing from engine view")
+}
+#[test]
+fn engine_view_follows_published_folders_without_writing() -> Result<()> {
+    let (temp, store) = fixture();
+    let home = temp.path();
+    let key = native_change(&store, home, 0, true)?.bots[0].key.clone();
+    let before = store.get_setting(KEY)?;
+    let dir = home.join(".orca/bots/bot");
+    skill_at(&home.join(".agents/skills"), "shared-one")?;
+    let row = engine_row(&store, home, &key)?;
+    assert_eq!(row["engine"], "codex");
+    assert_eq!(row["knownEngine"], true);
+    assert_eq!(row["readsFolder"], false);
+    assert_eq!(row["seenEngine"], serde_json::Value::Null);
+    assert_eq!(row["shared"], serde_json::json!(["shared-one"]));
+    assert_eq!(row["issues"], serde_json::json!([]));
+    skill_at(&dir.join(".agents/skills"), "extra")?;
+    skill_at(&dir.join(".agents/skills"), "shared-one")?;
+    let codex = serde_json::json!([
+        {"skill":"extra","kind":"engine_only","sources":[".agents/skills"]},
+        {"skill":"shared-one","kind":"duplicate","sources":[".agents/skills","~/.agents/skills"]},
+    ]);
+    assert_eq!(engine_row(&store, home, &key)?["issues"], codex);
+    // A Skill that needs a per-Bot binding should not come from a shared folder.
+    fs::write(
+        home.join("library/demo/bot-runtime.json"),
+        r#"{"schemaVersion":1,"requiresBinding":true}"#,
+    )?;
+    skill_at(&home.join(".claude/skills"), "demo")?;
+    assert_eq!(engine_row(&store, home, &key)?["issues"], codex);
+    switch_engine(home, "one", "opencode2", "new-model")?;
+    let row = engine_row(&store, home, &key)?;
+    assert_eq!(row["engine"], "opencode2");
+    assert_eq!(row["shared"], serde_json::json!(["demo", "shared-one"]));
+    assert_eq!(
+        row["issues"],
+        serde_json::json!([
+            {"skill":"demo","kind":"bound_in_shared","sources":["~/.claude/skills"]},
+            {"skill":"extra","kind":"engine_only","sources":[".agents/skills"]},
+            {"skill":"shared-one","kind":"duplicate","sources":[".agents/skills","~/.agents/skills"]},
+        ])
+    );
+    switch_engine(home, "one", "another-engine", "new-model")?;
+    let row = engine_row(&store, home, &key)?;
+    assert_eq!(row["knownEngine"], false);
+    assert_eq!(row["shared"], serde_json::json!([]));
+    assert_eq!(row["issues"], serde_json::json!([]));
+    acknowledge_engines(&store, [(key.clone(), "another-engine".to_owned())].into())?;
+    assert_eq!(
+        engine_row(&store, home, &key)?["seenEngine"],
+        "another-engine"
+    );
+    for bad in ["", "two words", "../x"] {
+        assert!(acknowledge_engines(&store, [(key.clone(), bad.to_owned())].into()).is_err());
+    }
+    assert_eq!(
+        engine_row(&store, home, &key)?["seenEngine"],
+        "another-engine"
+    );
+    assert_eq!(store.get_setting(KEY)?, before);
+    assert!(dir.join(".agents/skills/extra/SKILL.md").exists());
+    Ok(())
+}
+#[cfg(unix)]
+#[test]
+fn engine_view_counts_a_linked_project_folder_once_as_the_bot_folder() -> Result<()> {
+    let (temp, store) = fixture();
+    let home = temp.path();
+    let key = native_change(&store, home, 0, true)?.bots[0].key.clone();
+    let dir = home.join(".orca/bots/bot");
+    for part in [".agents", ".claude"] {
+        fs::create_dir_all(dir.join(part))?;
+        std::os::unix::fs::symlink(dir.join("skills"), dir.join(part).join("skills"))?;
+    }
+    skill_at(&home.join(".agents/skills"), "demo")?;
+    switch_engine(home, "one", "opencode2", "new-model")?;
+    let row = engine_row(&store, home, &key)?;
+    assert_eq!(row["readsFolder"], true);
+    assert_eq!(
+        row["issues"],
+        serde_json::json!([{"skill":"demo","kind":"duplicate","sources":["bot","~/.agents/skills"]}])
+    );
+    Ok(())
+}

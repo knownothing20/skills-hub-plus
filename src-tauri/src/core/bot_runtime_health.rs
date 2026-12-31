@@ -52,6 +52,14 @@ fn read_document<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T
     Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
+/// True when a library copy declares that each Bot copy needs its own binding.
+pub(super) fn requires_binding(dir: &Path) -> bool {
+    matches!(
+        read_document::<Declaration>(&dir.join("bot-runtime.json")),
+        Ok(Some(d)) if d.schema_version == 1 && d.requires_binding
+    )
+}
+
 fn valid_field(value: &str) -> bool {
     !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
 }
