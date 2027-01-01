@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [2.13.3] - 2027-01-01
 - New Orca Bot assignments and automatic adoption use only the Bot's own `skills` folder. Copies under `.opencode`, `.agents` or `.claude` inside a Bot are listed read-only, and existing assignments there keep their paths.
 - `skills-hub-cli bot-runtime-manifest --app Orca --bot <key>` prints a read-only list of a native Bot's expected Skills with entry digests. See `docs/contracts/bot-runtime-manifest-v1`.
 ## [2.13.2] - 2026-12-31

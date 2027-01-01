@@ -4,7 +4,7 @@
 
 # Skills Hub Plus
 
-**v2.13.2** · 2026-12-31 · [Changelog](CHANGELOG.md) · [Usage statistics](#usage-statistics) · [Sync status](#sync-status)
+**v2.13.3** · 2027-01-01 · [Changelog](CHANGELOG.md) · [Usage statistics](#usage-statistics) · [Sync status](#sync-status)
 
 Skills Hub Plus is a Tauri and React desktop app. Manage Skills in one library, choose which tools, bots and accounts receive copies, and check local records to see which Skills actually loaded.
 

@@ -2,7 +2,7 @@
 
 本文件记录项目的重要变更（中文版本）。
 
-## [Unreleased]
+## [2.13.3] - 2027-01-01
 - Orca Bot 的新分配和自动托管只使用 Bot 自己的 `skills` 文件夹。Bot 里 `.opencode`、`.agents`、`.claude` 下的副本只读列出，已在这些位置的分配保留原路径。
 - `skills-hub-cli bot-runtime-manifest --app Orca --bot <key>` 只读输出原生 Bot 预期使用的 Skill 清单及入口摘要，格式见 `docs/contracts/bot-runtime-manifest-v1`。
 
