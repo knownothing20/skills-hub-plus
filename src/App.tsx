@@ -46,6 +46,7 @@ import AddSkillModal from './components/skills/modals/AddSkillModal'
 import BulkDeleteModal from './components/skills/modals/BulkDeleteModal'
 import BulkExportModal from './components/skills/modals/BulkExportModal'
 import BulkIgnoreModal from './components/skills/modals/BulkIgnoreModal'
+import { defaultGlobalTargets } from './components/skills/distributionTargets'
 import BulkSyncModal from './components/skills/modals/BulkSyncModal'
 import BulkTagsModal from './components/skills/modals/BulkTagsModal'
 import DeleteModal from './components/skills/modals/DeleteModal'
@@ -867,7 +868,7 @@ function App() {
     bulkExportIncludeExe,
     bulkExportMode,
     setBulkExportMode,
-    bulkSyncToolIds,
+    bulkChanges,
     handleToggleBulkMode,
     handleToggleBulkSelection,
     handleSelectVisibleSkills,
@@ -895,7 +896,6 @@ function App() {
   } = useBulkOperations({
     managedSkills,
     visibleSkills,
-    installedTools,
     installedToolIds,
     installedProjectToolIds,
     toolLabelById,
@@ -1115,11 +1115,7 @@ function App() {
         // Default-select installed tools for sync targets if user hasn't toggled yet.
         setSyncTargets((prev) => {
           if (Object.keys(prev).length > 0) return prev
-          const next: Record<string, boolean> = {}
-          for (const t of status.tools) {
-            next[t.key] = status.installed.includes(t.key)
-          }
-          return next
+          return defaultGlobalTargets(status.installed)
         })
 
         if (status.newly_installed.length > 0) {
@@ -1145,11 +1141,7 @@ function App() {
       setGitUrl(sourceUrl)
       if (skillName) setAutoSelectSkillName(skillName)
       if (toolStatus) {
-        const targets: Record<string, boolean> = {}
-        for (const id of toolStatus.installed) {
-          targets[id] = true
-        }
-        setSyncTargets(targets)
+        setSyncTargets(defaultGlobalTargets(toolStatus.installed))
       }
       exploreInstallUrlRef.current = sourceUrl
       setExploreInstallTrigger((n) => n + 1)
@@ -1174,6 +1166,7 @@ function App() {
       const next = { ...prev }
       for (const id of toolStatus.newly_installed) {
         const shared = sharedToolIdsByToolId[id] ?? [id]
+        if (shared.includes('agents')) continue
         for (const sid of shared) next[sid] = true
       }
       return next
@@ -1749,7 +1742,7 @@ function App() {
         loading={loading}
         selectedCount={bulkSelectedIds.length}
         installedTools={installedTools}
-        selectedToolIds={bulkSyncToolIds}
+        changes={bulkChanges}
         onToggleTool={handleToggleBulkSyncTool}
         onRequestClose={handleCloseBulkSync}
         onConfirm={handleConfirmBulkSync}

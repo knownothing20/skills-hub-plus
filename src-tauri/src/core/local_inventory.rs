@@ -478,6 +478,13 @@ fn collect_sources(
         if source.kind == "bot" || !discovery.allows(&source) {
             continue;
         }
+        // A shared folder has multiple readers and no unique implicit owner.
+        if crate::core::shared_dirs::shared_dir_containing(home, &source.root).is_some() {
+            if matches!(scan, Scan::Adoption(_)) {
+                continue;
+            }
+            source.conflict = true;
+        }
         let paths = matching_dirs(&source.root, only);
         collect(
             &discovery,
@@ -643,6 +650,20 @@ mod tests {
             ignored: HashSet::from(["hidden".into()]),
             central: path_key(&root.join("central")),
         }
+    }
+
+    #[test]
+    fn global_shared_copies_are_read_only_even_under_a_tool_alias() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let root = home.join(".agents/skills");
+        sample(&root, "demo");
+        let store = SkillStore::new(home.join("test.db"));
+        store.ensure_schema().unwrap();
+        let mut policy = discovery(home);
+        policy.sources.push(Source::tool(root, "custom", "Custom"));
+        let (items, _) = collect_sources(&store, home, policy, Scan::Adoption(None)).unwrap();
+        assert!(items.is_empty());
     }
 
     #[test]

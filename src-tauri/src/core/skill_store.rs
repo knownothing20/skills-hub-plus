@@ -4,6 +4,9 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
 use tauri::Manager;
 
+#[path = "retire_shared.rs"]
+mod retire_shared;
+
 const DB_FILE_NAME: &str = "skills_hub.db";
 #[allow(dead_code)]
 const LEGACY_APP_IDENTIFIERS: &[&str] = &["com.tauri.dev", "com.tauri.dev.skillshub"];

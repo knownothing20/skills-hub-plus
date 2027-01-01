@@ -40,6 +40,7 @@ fn usage() -> &'static str {
 用法：
   skills-hub-cli discover                只读列出母库待登记目录
   skills-hub-cli register <精确目录名> [--dry-run]
+  skills-hub-cli retire-shared [--apply <预览摘要>]  预览或备份并停用全局 Agents 共享分配
   skills-hub-cli distribute <精确目录名> --tool <ID> [--instance <标签> --user-id <账号ID>] [--dry-run]
   skills-hub-cli local-inventory         只读列出普通软件、账号和 Bot 中未托管的本地技能（JSON）
   skills-hub-cli status                  全库差异一览（A 为最新，母库也参与比较）
@@ -110,6 +111,26 @@ fn run(args: &[String]) -> anyhow::Result<ExitCode> {
         println!("{}", usage());
         return Ok(ExitCode::SUCCESS);
     };
+    if command == "retire-shared" {
+        anyhow::ensure!(
+            db_override.is_none() && central_override.is_none(),
+            "No path overrides allowed"
+        );
+        let digest = match &rest[1..] {
+            [] => None,
+            [flag, digest] if flag == "--apply" && !dry_run => Some(digest.as_str()),
+            _ => anyhow::bail!("Expected retire-shared [--apply DIGEST]"),
+        };
+        let db = paths::resolve_db(None)?;
+        anyhow::ensure!(db.is_file(), "Missing database");
+        let store = if digest.is_some() {
+            SkillStore::new(db)
+        } else {
+            SkillStore::read_only(db)
+        };
+        println!("{}", store.retire_shared(digest)?);
+        return Ok(ExitCode::SUCCESS);
+    }
     if command == "local-inventory" {
         anyhow::ensure!(
             rest.len() == 1 && central_override.is_none(),

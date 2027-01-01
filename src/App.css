@@ -1197,7 +1197,7 @@
   min-height: 56px;
   padding: 10px 12px;
   display: grid;
-  grid-template-columns: 20px 1fr;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   border: 1px solid var(--border-subtle);
@@ -1214,21 +1214,12 @@
   background: var(--accent-soft-bg);
 }
 
-.bulk-tool-check {
-  width: 18px;
-  height: 18px;
-  border: 1px solid var(--border-subtle);
+.bulk-tool-option select {
+  padding: 6px;
   border-radius: 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--accent-primary-fg);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
   background: var(--bg-panel);
-}
-
-.bulk-tool-option.selected .bulk-tool-check {
-  border-color: var(--accent-primary);
-  background: var(--accent-primary);
 }
 
 .bulk-tool-option strong,

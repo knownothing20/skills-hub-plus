@@ -1,6 +1,7 @@
 import { memo } from 'react'
-import { Check, RefreshCw } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import type { TFunction } from 'i18next'
+import type { BulkTargetAction, BulkTargetChanges } from '../distributionTargets'
 import type { ToolOption } from '../types'
 
 type BulkSyncModalProps = {
@@ -8,8 +9,8 @@ type BulkSyncModalProps = {
   loading: boolean
   selectedCount: number
   installedTools: ToolOption[]
-  selectedToolIds: string[]
-  onToggleTool: (toolId: string) => void
+  changes: BulkTargetChanges
+  onToggleTool: (toolId: string, action: BulkTargetAction) => void
   onRequestClose: () => void
   onConfirm: () => void
   t: TFunction
@@ -20,7 +21,7 @@ const BulkSyncModal = ({
   loading,
   selectedCount,
   installedTools,
-  selectedToolIds,
+  changes,
   onToggleTool,
   onRequestClose,
   onConfirm,
@@ -28,7 +29,7 @@ const BulkSyncModal = ({
 }: BulkSyncModalProps) => {
   if (!open) return null
 
-  const selectedToolSet = new Set(selectedToolIds)
+  const changed = installedTools.some(({ id }) => changes[id] === 'add' || changes[id] === 'remove')
 
   return (
     <div className="modal-backdrop" onClick={onRequestClose}>
@@ -52,25 +53,24 @@ const BulkSyncModal = ({
               <div className="empty">{t('bulk.noInstalledTools')}</div>
             ) : (
               installedTools.map((tool) => {
-                const selected = selectedToolSet.has(tool.id)
+                const action = changes[tool.id] ?? 'keep'
                 return (
-                  <button
-                    key={tool.id}
-                    className={`bulk-tool-option${selected ? ' selected' : ''}`}
-                    type="button"
-                    onClick={() => onToggleTool(tool.id)}
-                    disabled={loading}
-                  >
-                    <span className="bulk-tool-check">
-                      {selected ? <Check size={14} /> : null}
-                    </span>
+                  <label key={tool.id} className={`bulk-tool-option${action !== 'keep' ? ' selected' : ''}`}>
                     <span>
                       <strong>{tool.label}</strong>
-                      <small>
-                        {selected ? t('bulk.toolSelectedHint') : t('bulk.toolUnselectedHint')}
-                      </small>
+                      {tool.id === 'agents' && <small>{t('bulk.sharedWarning')}</small>}
                     </span>
-                  </button>
+                    <select
+                      value={action}
+                      aria-label={tool.label}
+                      onChange={(event) => onToggleTool(tool.id, event.target.value as BulkTargetAction)}
+                      disabled={loading}
+                    >
+                      <option value="keep">{t('bulk.keep')}</option>
+                      <option value="add">{t('bulk.toolSelectedHint')}</option>
+                      <option value="remove">{t('bulk.toolUnselectedHint')}</option>
+                    </select>
+                  </label>
                 )
               })
             )}
@@ -83,7 +83,7 @@ const BulkSyncModal = ({
           <button
             className="btn btn-primary"
             onClick={onConfirm}
-            disabled={loading || installedTools.length === 0}
+            disabled={loading || !changed}
           >
             <RefreshCw size={14} />
             {t('bulk.syncConfirm')}

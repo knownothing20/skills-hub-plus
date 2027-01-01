@@ -452,6 +452,10 @@ pub fn sync_skill_to_tool_impl(
         Some(root) => root.to_path_buf(),
         None => resolve_runtime_tool_root(&runtime_tool, project_root.as_deref())?,
     };
+    crate::core::shared_dirs::check_destination(&tool_root, &runtime_tool.key, scope)?;
+    if scope == "global" && !runtime_tool.installed {
+        anyhow::bail!("TOOL_NOT_INSTALLED|{}", runtime_tool.key);
+    }
     std::fs::create_dir_all(&tool_root)
         .with_context(|| format!("create configured Skill root {:?}", tool_root))?;
     ensure_distinct_roots(&tool_root, central_root)?;
@@ -459,21 +463,6 @@ pub fn sync_skill_to_tool_impl(
     let project_path_for_record = project_root
         .as_ref()
         .map(|path| path.to_string_lossy().to_string());
-    if scope == "global" && !runtime_tool.installed {
-        let error = format!("TOOL_NOT_INSTALLED|{}", runtime_tool.key);
-        record_skill_target_failure(
-            store,
-            skill_id,
-            tool,
-            scope,
-            project_path_for_record.as_deref(),
-            &target,
-            runtime_tool.sync_mode,
-            &error,
-            target_instance,
-        )?;
-        anyhow::bail!(error);
-    }
     // Pre-check: ensure the skills directory is writable (fixes #20 — Windows OS error 5).
     if let Err(err) = std::fs::create_dir_all(&tool_root) {
         let error = if err.kind() == std::io::ErrorKind::PermissionDenied {

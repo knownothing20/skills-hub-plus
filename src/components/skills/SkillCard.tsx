@@ -149,7 +149,7 @@ const SkillCard = ({
   )
   const sharedDir = sharedTarget
     ? sharedDirs?.find((dir) =>
-        normalizePath(sharedTarget.target_path).startsWith(normalizePath(dir.path)),
+        normalizePath(sharedTarget.target_path).startsWith(normalizePath(dir.path) + '/'),
       )
     : undefined
   const sharedReadersLabel = sharedDir

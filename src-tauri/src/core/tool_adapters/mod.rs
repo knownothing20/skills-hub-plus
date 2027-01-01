@@ -1275,8 +1275,8 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
         ToolAdapter {
             id: ToolId::Agents,
             display_name: "Agents",
-            relative_skills_dir: ".agents/skills",
-            relative_detect_dir: ".agents",
+            relative_skills_dir: super::shared_dirs::AGENTS_SKILLS_RELATIVE,
+            relative_detect_dir: super::shared_dirs::AGENTS_SKILLS_RELATIVE,
             instance_rule: None,
         },
         ToolAdapter {

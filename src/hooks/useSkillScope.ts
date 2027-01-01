@@ -200,6 +200,7 @@ export function useSkillScope({
           }
         } else if (nextScope === 'global') {
           for (const toolId of installedToolIds) {
+            if (toolId === 'agents') continue
             await invokeTauri('sync_skill_to_tool', {
               sourcePath: skill.central_path,
               skillId: skill.id,

@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.13.4] - 2027-01-01
+- Global installs and scope changes no longer select the user-wide Agents folder by default. Automatic adoption skips that shared folder. Project folders keep their existing sharing rules.
+- Bulk sync leaves each Skill's assignments unchanged unless a tool is explicitly added or removed. This avoids copying a selection's combined assignments to every Skill.
+- `skills-hub-cli retire-shared` previews withdrawal of verified global Agents copies. After a database backup and review, `retire-shared --apply <revision>` moves the copies outside discovery, withdraws their assignments and disables the Agents target. Extra files, a changed plan, divergent public content or an original in the folder block the operation.
+
 ## [2.13.3] - 2027-01-01
 - New Orca Bot assignments and automatic adoption use only the Bot's own `skills` folder. Copies under `.opencode`, `.agents` or `.claude` inside a Bot are listed read-only, and existing assignments there keep their paths.
 - `skills-hub-cli bot-runtime-manifest --app Orca --bot <key>` prints a read-only list of a native Bot's expected Skills with entry digests. See `docs/contracts/bot-runtime-manifest-v1`.

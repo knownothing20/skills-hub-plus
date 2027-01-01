@@ -41,3 +41,23 @@ fn private_tool_dirs_are_not_shared() {
     let codex = home().join(".codex/skills/pinokio");
     assert!(shared_dir_containing(home(), &codex).is_none());
 }
+
+#[test]
+fn only_explicit_global_agents_can_write_the_user_shared_root() {
+    use super::check_destination_at;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let root = home.join(".agents/skills");
+    assert!(check_destination_at(home, &root, "agents", "global").is_ok());
+    assert!(check_destination_at(home, &root, "codex", "project").is_err());
+    assert!(check_destination_at(home, &root.join("nested"), "custom", "global").is_err());
+    assert!(check_destination_at(
+        home,
+        &home.join("project/.agents/skills"),
+        "codex",
+        "project"
+    )
+    .is_ok());
+    assert!(SHARED_DIR_READERS.contains(&"codex"));
+    assert!(SHARED_DIR_READERS.contains(&"opencode"));
+}

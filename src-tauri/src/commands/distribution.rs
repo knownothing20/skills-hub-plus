@@ -85,6 +85,7 @@ pub fn distribute(
         (app.skills_dir, String::new())
     };
     ensure!(root.is_absolute() && root.parent().is_some(), "UNSAFE_PATH");
+    crate::core::shared_dirs::check_destination(&root, tool, "global")?;
     plain_dir(&root)?;
     let real = root.canonicalize()?;
     let library = central.canonicalize()?;

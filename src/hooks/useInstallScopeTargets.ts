@@ -70,6 +70,7 @@ export function useInstallScopeTargets({
 
   const resetInstallScope = useCallback(() => {
     setInstallScope('global')
+    setSyncTargets((prev) => prev.agents ? { ...prev, agents: false } : prev)
     installProjectsRef.current = []
     installProjectsSaveSequenceRef.current += 1
     setInstallProjects([])
@@ -231,6 +232,9 @@ export function useInstallScopeTargets({
   const handleInstallScopeChange = useCallback(
     (nextScope: InstallScope) => {
       setInstallScope(nextScope)
+      if (nextScope === 'global') {
+        setSyncTargets((prev) => prev.agents ? { ...prev, agents: false } : prev)
+      }
       if (nextScope === 'project') {
         setSyncTargets((current) => {
           const filtered = filterTargetsForScope(

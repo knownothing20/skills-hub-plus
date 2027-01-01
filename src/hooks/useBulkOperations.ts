@@ -4,7 +4,8 @@ import { toast } from 'sonner'
 import { invokeTauri } from './useTauriInvoke'
 import { filterUpdateableSkills } from '../components/skills/skillUpdateability'
 import { invokeManagedSkillEnabledTransition } from '../components/skills/skillEnabledTransition'
-import type { ManagedSkill, ToolOption, UpdateResultDto } from '../components/skills/types'
+import { planBulkTargets, type BulkTargetAction, type BulkTargetChanges } from '../components/skills/distributionTargets'
+import type { ManagedSkill, UpdateResultDto } from '../components/skills/types'
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -21,7 +22,6 @@ function formatBytes(bytes: number): string {
 export interface UseBulkOperationsOptions {
   managedSkills: ManagedSkill[]
   visibleSkills: ManagedSkill[]
-  installedTools: ToolOption[]
   installedToolIds: string[]
   installedProjectToolIds: string[]
   toolLabelById: Record<string, string>
@@ -64,13 +64,12 @@ export interface UseBulkOperationsReturn {
   setShowBulkExportModal: React.Dispatch<React.SetStateAction<boolean>>
   bulkExportDestDir: string
   bulkExportIncludeExe: boolean
-  bulkSyncToolIds: string[]
-  setBulkSyncToolIds: React.Dispatch<React.SetStateAction<string[]>>
+  bulkChanges: BulkTargetChanges
   handleToggleBulkMode: () => void
   handleToggleBulkSelection: (skillId: string) => void
   handleSelectVisibleSkills: () => void
   handleOpenBulkSync: () => void
-  handleToggleBulkSyncTool: (toolId: string) => void
+  handleToggleBulkSyncTool: (toolId: string, action: BulkTargetAction) => void
   handleCloseBulkSync: () => void
   handleConfirmBulkSync: () => Promise<void>
   handleOpenBulkDelete: () => void
@@ -97,7 +96,6 @@ export interface UseBulkOperationsReturn {
 export function useBulkOperations({
   managedSkills,
   visibleSkills,
-  installedTools,
   installedToolIds,
   installedProjectToolIds,
   toolLabelById,
@@ -129,7 +127,7 @@ export function useBulkOperations({
   // 两种导出用途完全不同：packages 是给别的 AI 工具导入（每个技能一个 zip，
   // 根目录直接 SKILL.md）；bundle 是换电脑跑 skill-hub（文件夹 + exe）。
   const [bulkExportMode, setBulkExportMode] = useState<'packages' | 'bundle'>('packages')
-  const [bulkSyncToolIds, setBulkSyncToolIds] = useState<string[]>([])
+  const [bulkChanges, setBulkChanges] = useState<BulkTargetChanges>({})
 
   const bulkSelectedSkills = useMemo(() => {
     const selectedSet = new Set(bulkSelectedIds)
@@ -178,7 +176,7 @@ export function useBulkOperations({
     setShowBulkTagsModal(false)
     setShowBulkExportModal(false)
     setBulkExportDestDir('')
-    setBulkSyncToolIds([])
+    setBulkChanges({})
   }, [])
 
   const handleToggleBulkMode = useCallback(() => {
@@ -224,37 +222,12 @@ export function useBulkOperations({
       toast.error(t('bulk.enableBeforeSync'))
       return
     }
-    const installedToolSet = new Set(installedToolIds)
-    const selectedToolSet = new Set<string>()
-    for (const skill of bulkSelectedSkills) {
-      const skillScope = getSkillScope(skill)
-      for (const target of skill.targets) {
-        if ((target.scope ?? 'global') !== skillScope) continue
-        if (!installedToolSet.has(target.tool)) continue
-        selectedToolSet.add(target.tool)
-      }
-    }
-    setBulkSyncToolIds(
-      installedTools
-        .map((tool) => tool.id)
-        .filter((toolId) => selectedToolSet.has(toolId)),
-    )
+    setBulkChanges({})
     setShowBulkSyncModal(true)
-  }, [
-    bulkSelectedIds.length,
-    bulkSelectedSkills,
-    getSkillScope,
-    installedToolIds,
-    installedTools,
-    t,
-  ])
+  }, [bulkSelectedIds.length, bulkSelectedSkills, t])
 
-  const handleToggleBulkSyncTool = useCallback((toolId: string) => {
-    setBulkSyncToolIds((current) =>
-      current.includes(toolId)
-        ? current.filter((id) => id !== toolId)
-        : [...current, toolId],
-    )
+  const handleToggleBulkSyncTool = useCallback((toolId: string, action: BulkTargetAction) => {
+    setBulkChanges((current) => ({ ...current, [toolId]: action }))
   }, [])
 
   const handleCloseBulkSync = useCallback(() => {
@@ -639,29 +612,22 @@ export function useBulkOperations({
     setError(null)
     try {
       let completed = 0
-      const selectedBaseToolSet = new Set(bulkSyncToolIds)
+      const plans = {
+        global: planBulkTargets(bulkChanges, installedToolIds, sharedToolIdsByToolId),
+        project: planBulkTargets(bulkChanges, installedProjectToolIds, sharedProjectToolIdsByToolId),
+      }
+      if (bulkSelectedSkills.some((skill) => plans[getSkillScope(skill)].conflict)) {
+        throw new Error(t('bulk.targetConflict'))
+      }
       const total = Math.max(1, bulkSelectedSkills.length * installedToolIds.length)
       for (const skill of bulkSelectedSkills) {
         const skillScope = getSkillScope(skill)
         const projects = getSkillProjects(skill)
-        const sharedByToolId =
-          skillScope === 'project'
-            ? sharedProjectToolIdsByToolId
-            : sharedToolIdsByToolId
-        const selectedToolSet = new Set<string>()
-        for (const toolId of selectedBaseToolSet) {
-          const shared = sharedByToolId[toolId] ?? [toolId]
-          for (const id of shared) selectedToolSet.add(id)
-        }
-
-        const activeInstalledToolIds =
-          skillScope === 'project' ? installedProjectToolIds : installedToolIds
-
+        const plan = plans[skillScope]
         const targetsToRemove = skill.targets.filter(
           (target) =>
             (target.scope ?? 'global') === skillScope &&
-            activeInstalledToolIds.includes(target.tool) &&
-            !selectedToolSet.has(target.tool),
+            plan.remove.has(target.tool),
         )
 
         const seenRemoveKeys = new Set<string>()
@@ -699,9 +665,11 @@ export function useBulkOperations({
           }
         }
 
-        for (const toolId of Array.from(selectedToolSet).filter((id) =>
-          activeInstalledToolIds.includes(id),
-        )) {
+        for (const toolId of plan.add) {
+          // Existing global assignments may cover only selected accounts.
+          if (skillScope === 'global' && skill.targets.some((target) =>
+            target.tool === toolId && (target.scope ?? 'global') === 'global',
+          )) continue
           completed += 1
           const toolLabel =
             toolLabelById[toolId] ?? t(`tools.${toolId}`, { defaultValue: toolId })
@@ -755,7 +723,7 @@ export function useBulkOperations({
       }
       await loadManagedSkills()
       setShowBulkSyncModal(false)
-      setBulkSyncToolIds([])
+      setBulkChanges({})
       if (errors.length > 0) {
         showActionErrors(errors)
       } else {
@@ -764,7 +732,6 @@ export function useBulkOperations({
         setSuccessToastMessage(
           t('bulk.syncSuccess', {
             count: bulkSelectedSkills.length,
-            tools: bulkSyncToolIds.length,
           }),
         )
       }
@@ -777,7 +744,7 @@ export function useBulkOperations({
     }
   }, [
     bulkSelectedSkills,
-    bulkSyncToolIds,
+    bulkChanges,
     getSkillProjects,
     getSkillScope,
     installedProjectToolIds,
@@ -938,8 +905,7 @@ export function useBulkOperations({
     setShowBulkExportModal,
     bulkExportDestDir,
     bulkExportIncludeExe,
-    bulkSyncToolIds,
-    setBulkSyncToolIds,
+    bulkChanges,
     handleToggleBulkMode,
     handleToggleBulkSelection,
     handleSelectVisibleSkills,
