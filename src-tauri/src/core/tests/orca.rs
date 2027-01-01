@@ -875,16 +875,23 @@ fn engine_view_follows_published_folders_without_writing() -> Result<()> {
     skill_at(&dir.join(".agents/skills"), "shared-one")?;
     let codex = serde_json::json!([
         {"skill":"extra","kind":"engine_only","sources":[".agents/skills"]},
-        {"skill":"shared-one","kind":"duplicate","sources":[".agents/skills","~/.agents/skills"]},
+        {"skill":"shared-one","kind":"duplicate","comparison":"sameEntry","sources":[".agents/skills","~/.agents/skills"]},
     ]);
     assert_eq!(engine_row(&store, home, &key)?["issues"], codex);
+    skill_at(&home.join(".codex/skills"), "extra")?;
+    let codex_row = engine_row(&store, home, &key)?;
+    assert_eq!(codex_row["issues"][0]["comparison"], "sameEntry");
+    assert_eq!(codex_row["issues"][0]["sources"][1], "~/.codex/skills");
     // A Skill that needs a per-Bot binding should not come from a shared folder.
     fs::write(
         home.join("library/demo/bot-runtime.json"),
         r#"{"schemaVersion":1,"requiresBinding":true}"#,
     )?;
     skill_at(&home.join(".claude/skills"), "demo")?;
-    assert_eq!(engine_row(&store, home, &key)?["issues"], codex);
+    assert_eq!(
+        engine_row(&store, home, &key)?["issues"],
+        codex_row["issues"]
+    );
     switch_engine(home, "one", "opencode2", "new-model")?;
     let row = engine_row(&store, home, &key)?;
     assert_eq!(row["engine"], "opencode2");
@@ -894,9 +901,14 @@ fn engine_view_follows_published_folders_without_writing() -> Result<()> {
         serde_json::json!([
             {"skill":"demo","kind":"bound_in_shared","sources":["~/.claude/skills"]},
             {"skill":"extra","kind":"engine_only","sources":[".agents/skills"]},
-            {"skill":"shared-one","kind":"duplicate","sources":[".agents/skills","~/.agents/skills"]},
+            {"skill":"shared-one","kind":"duplicate","comparison":"sameEntry","sources":[".agents/skills","~/.agents/skills"]},
         ])
     );
+    let host = home.join(".config/opencode/skills");
+    skill_at(&host, "extra")?;
+    let row = engine_row(&store, home, &key)?;
+    assert_eq!(row["issues"][1]["comparison"], "sameEntry");
+    assert_eq!(row["issues"][1]["sources"][1], "~/.config/opencode/skills");
     switch_engine(home, "one", "another-engine", "new-model")?;
     let row = engine_row(&store, home, &key)?;
     assert_eq!(row["knownEngine"], false);
@@ -935,7 +947,7 @@ fn engine_view_counts_a_linked_project_folder_once_as_the_bot_folder() -> Result
     assert_eq!(row["readsFolder"], true);
     assert_eq!(
         row["issues"],
-        serde_json::json!([{"skill":"demo","kind":"duplicate","sources":["bot","~/.agents/skills"]}])
+        serde_json::json!([{"skill":"demo","kind":"duplicate","comparison":"differentEntry","sources":["bot","~/.agents/skills"]}])
     );
     Ok(())
 }

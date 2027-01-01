@@ -41,7 +41,10 @@ export type TagWithCountDto = TagDto & {
   updated_at: number
 }
 
+type EntryComparison = 'alias' | 'sameEntry' | 'differentEntry' | 'differentVersion' | 'sameVersionChanged' | 'unverified'
+
 export type LocalSkill = {
+  comparison?: EntryComparison
   name: string
   description: string | null
   version: string | null
@@ -422,7 +425,8 @@ export type BotRuntimeCheck = {
 }
 export type BotEngineIssue = {
   skill: string
-  kind: 'duplicate' | 'engine_only' | 'bound_in_shared'
+  kind: 'duplicate' | 'alias' | 'engine_only' | 'bound_in_shared'
+  comparison?: EntryComparison
   sources: string[]
 }
 export type BotEngineView = {

@@ -23,7 +23,7 @@ export function EngineSummary({ data, t, rows, onAcknowledge }: Props & {
   }
   const source = (value: string) => value === 'bot' ? t('engineView.botFolder') : value
   const changed = switched(rows)
-  const issues = rows.reduce((n, r) => n + r.issues.length, 0)
+  const issues = rows.reduce((n, r) => n + r.issues.filter(i => i.kind !== 'alias').length, 0)
   const unverified = rows.filter(r => !r.knownEngine || !r.readsFolder).length
   return <>
     {changed.length > 0 && <div role="status" className="bot-binding engine-switch" data-alert="true">
@@ -44,8 +44,8 @@ export function EngineSummary({ data, t, rows, onAcknowledge }: Props & {
           {t(!row.knownEngine ? 'engineView.unknownEngine' : row.readsFolder ? 'engineView.readsFolder' : 'engineView.folderUnread')}
         </span>
         {row.shared.length > 0 && <small>{t('engineView.shared', { count: row.shared.length })}</small>}
-        {row.issues.map(issue => <small key={issue.skill} data-alert="true">
-          {issue.skill} · {t('engineView.' + issue.kind)} · {issue.sources.map(source).join(' / ')}
+        {row.issues.map(issue => <small key={issue.skill} data-alert={issue.kind !== 'alias'}>
+          {issue.skill} · {t(issue.comparison ? 'entryComparison.' + issue.comparison : 'engineView.' + issue.kind)} · {issue.sources.map(source).join(' / ')}
         </small>)}
       </li>)}</ul>
     </details>

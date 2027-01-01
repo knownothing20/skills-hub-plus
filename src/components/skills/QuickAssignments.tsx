@@ -117,6 +117,7 @@ function ConflictDetails({ skill, items }: { skill: ManagedSkill; items: LocalSk
     <p>{t('inventory.managedVersion')} · {skill.version ? 'v' + skill.version : '—'}</p>
     {items.map(item => <div key={item.path}>
       <p>{[item.app, item.owner, item.key, item.version && 'v' + item.version].filter(Boolean).join(' · ')}</p>
+      {item.comparison && <p>{t('entryComparison.' + item.comparison)}</p>}
       <code>{item.path}</code>
     </div>)}
     <p>{t(tagged ? 'inventory.toolVersionHint' : 'inventory.protected')}</p>
@@ -133,6 +134,7 @@ export function ConflictIcon({ skill, items, toolKey, avatar }: {
   const Icon = tagged ? GitBranch : CircleAlert
   const label = [name, t(tagged ? 'inventory.toolVersion' : 'inventory.sameName'),
     ...items.map(item => item.version && 'v' + item.version),
+    ...new Set(items.map(item => item.comparison && t('entryComparison.' + item.comparison))),
     skill.version && t('inventory.managedVersion') + ' v' + skill.version].filter(Boolean).join(' · ')
   return <>
     <button type="button" className={'tool-sync-btn has-local-conflict' + (tagged ? ' tool-version-tag' : '')} aria-label={label} title={label}
@@ -207,6 +209,7 @@ export function LocalSkillRow({ skill, inventory, disabled }: {
   const source = [skill.app, t('inventory.' + skill.kind), skill.owner].filter(Boolean).join(' · ')
   const readOnly = skill.conflict ? 'inventory.conflict'
     : skill.kind === 'account' && !skill.identity ? 'inventory.unverified' : ''
+  const diagnostic = skill.comparison ? t('entryComparison.' + skill.comparison) : ''
   const blocked = disabled || inventory.reading || inventory.writing || Boolean(inventory.error)
   const close = () => setReviewed(null)
   const iconKey = skill.kind === 'bot' || !skill.key && skill.kind === 'account'
@@ -229,9 +232,9 @@ export function LocalSkillRow({ skill, inventory, disabled }: {
       <span>{source}</span><span className="local-inline-label">{t('inventory.local')}</span>
     </button>
     <div className="local-action">
-      {readOnly ? <button type="button" className="local-conflict" title={t(readOnly)}
-        aria-label={t(readOnly)} onClick={showDetails}>
-        <CircleAlert size={14}/>{t('inventory.readOnly')}
+      {readOnly ? <button type="button" className="local-conflict" title={[diagnostic, t(readOnly)].filter(Boolean).join(' · ')}
+        aria-label={[diagnostic, t(readOnly)].filter(Boolean).join(' · ')} onClick={showDetails}>
+        <CircleAlert size={14}/>{diagnostic || t('inventory.readOnly')}
       </button> : <button type="button" className="btn btn-secondary" disabled={blocked} onClick={review}>
         {t('inventory.adopt')}
       </button>}
@@ -242,6 +245,7 @@ export function LocalSkillRow({ skill, inventory, disabled }: {
     {details && <Popup title={skill.name} close={() => setDetails(false)}>
       <p>{source}</p>
       {skill.description && <p>{skill.description}</p>}
+      {skill.comparison && <p>{t('entryComparison.' + skill.comparison)} · {t('entryComparison.hint')}</p>}
       <code>{skill.path}</code>
       {readOnly ? <p className="orca-warning">{t(readOnly)}</p> :
         <footer><button type="button" className="local-confirm" disabled={blocked} onClick={review}>

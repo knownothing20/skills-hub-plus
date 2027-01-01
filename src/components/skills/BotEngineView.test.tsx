@@ -35,6 +35,16 @@ describe('Bot engine visibility', () => {
     expect(html).not.toContain('private-key')
     expect(html).not.toContain('engineView.switched')
   })
+  it('counts independent entries but keeps aliases informational', () => {
+    const html = render([{ ...row, issues: [
+      { skill: 'a', kind: 'alias', comparison: 'alias', sources: ['bot', '.agents/skills'] },
+      { skill: 'b', kind: 'duplicate', comparison: 'sameVersionChanged', sources: ['bot', '~/.config/opencode/skills'] },
+    ] }])
+    expect(html).toContain('issues&quot;:1')
+    expect(html).toContain('entryComparison.alias')
+    expect(html).toContain('entryComparison.sameVersionChanged')
+    expect(html).toContain('~/.config/opencode/skills')
+  })
   it('announces a switch only after a baseline exists', () => {
     expect(render([{ ...row, seenEngine: null }])).not.toContain('engineView.switched')
     const html = render([{ ...row, seenEngine: 'codex' }])

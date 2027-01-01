@@ -1,6 +1,6 @@
 //! Read-only view of the Skill folders a Bot engine scans under its published
-//! discovery rules. Lists directory names only: no Skill content, private file
-//! or provider setting is read or changed.
+//! discovery rules. Compare bounded public entry points for collisions only.
+//! Never execute a launcher or infer what an existing session loaded.
 use super::*;
 
 /// Bot key -> engine the user last reviewed. Separate from the assignment policy.
@@ -25,6 +25,8 @@ pub struct EngineIssue {
     skill: String,
     kind: &'static str,
     sources: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comparison: Option<&'static str>,
 }
 
 struct Layout {
@@ -37,13 +39,13 @@ struct Layout {
 // Codex: https://learn.chatgpt.com/docs/build-skills
 static CODEX: Layout = Layout {
     project: &[".agents"],
-    user: &[".agents"],
+    user: &[".agents", ".codex"],
     ancestors: false,
 };
 // OpenCode: https://opencode.ai/docs/skills
 static OPENCODE: Layout = Layout {
     project: &[".opencode", ".claude", ".agents"],
-    user: &[".claude", ".agents"],
+    user: &[".claude", ".agents", ".config/opencode"],
     ancestors: true,
 };
 static CLAUDE: Layout = Layout {
@@ -88,7 +90,7 @@ fn label(home: &Path, path: &Path) -> String {
 fn inspect(bot: &Bot, home: &Path, bound: &Set<String>, seen_engine: Option<String>) -> EngineView {
     let paths = layout(&bot.engine);
     let folder = fs::canonicalize(&bot.root).ok();
-    let mut found: Map<String, Vec<String>> = Map::new();
+    let mut found: Map<String, Vec<(String, PathBuf)>> = Map::new();
     let mut roots = Set::new();
     let mut shared = Set::new();
     let mut reads_folder = false;
@@ -133,13 +135,19 @@ fn inspect(bot: &Bot, home: &Path, bound: &Set<String>, seen_engine: Option<Stri
                 if user {
                     shared.insert(skill.clone());
                 }
-                found.entry(skill).or_default().push(name.clone());
+                let entry = real.join(&skill);
+                found.entry(skill).or_default().push((name.clone(), entry));
             }
         }
     }
     let mut issues = vec![];
-    for (skill, sources) in found {
-        let kind = if sources.len() > 1 {
+    for (skill, entries) in found {
+        let (sources, paths): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
+        let comparison =
+            (paths.len() > 1).then(|| crate::core::local_inventory::compare_entries(&paths));
+        let kind = if comparison == Some("alias") {
+            "alias"
+        } else if sources.len() > 1 {
             "duplicate"
         } else if shared.contains(&skill) && bound.contains(&skill) {
             "bound_in_shared"
@@ -152,6 +160,7 @@ fn inspect(bot: &Bot, home: &Path, bound: &Set<String>, seen_engine: Option<Stri
             skill,
             kind,
             sources,
+            comparison,
         });
     }
     EngineView {

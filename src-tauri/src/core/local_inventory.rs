@@ -1,5 +1,5 @@
 //! Read-only inventory. Only inspect immediate Skill directories and bounded
-//! SKILL.md headers. Never walk the payload or calculate content fingerprints.
+//! SKILL.md files. Compare entries only on name collisions. Never walk payloads.
 use super::{
     bot_sync, central_repo, installer,
     managed_folders::{self, Kind},
@@ -33,6 +33,8 @@ pub struct LocalSkill {
     #[serde(skip)]
     pub(super) user_id: String,
     pub conflict: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -404,6 +406,29 @@ fn scan_sources(
 ) -> Result<Vec<LocalSkill>> {
     let (mut result, names) = collect_sources(store, home, discovery, Scan::Inventory)?;
     finish(&mut result, names, requested);
+    // Read-only diagnostics never affect adoption eligibility or the write path.
+    if requested.is_none() && result.iter().any(|row| row.conflict) {
+        let mut groups: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for row in result.iter().filter(|r| r.conflict) {
+            groups
+                .entry(row.name.to_lowercase())
+                .or_default()
+                .push(row.path.clone());
+        }
+        for skill in store.list_skills()? {
+            if let Some(paths) = groups.get_mut(&skill.name.to_lowercase()) {
+                paths.push(PathBuf::from(skill.central_path));
+            }
+        }
+        let comparisons: HashMap<_, _> = groups
+            .into_iter()
+            .filter(|(_, paths)| paths.len() > 1)
+            .map(|(name, paths)| (name, compare_entries(&paths)))
+            .collect();
+        for row in &mut result {
+            row.comparison = comparisons.get(&row.name.to_lowercase()).copied();
+        }
+    }
     Ok(result)
 }
 
@@ -540,6 +565,7 @@ fn collect(
             key: source.key.clone(),
             identity,
             user_id: source.user_id.clone(),
+            comparison: None,
             conflict: source.conflict
                 || engine_copy
                 || (source.kind == "bot" && !bot_sync::can_adopt_bot_name(name)),
@@ -590,7 +616,54 @@ pub(super) fn entry_bytes(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn header(path: &Path) -> Option<String> {
+// Only classify the public entry, never infer a complete Skill match or a runtime load.
+pub(crate) fn compare_entries(paths: &[PathBuf]) -> &'static str {
+    const LIMIT: u64 = 512 * 1024;
+    if paths.len() > 64 {
+        return "unverified";
+    }
+    let mut versions = HashSet::new();
+    let mut hashes = HashSet::new();
+    let mut unique = Vec::new();
+    for path in paths {
+        let Some(file) = open_entry(path) else {
+            return "unverified";
+        };
+        let Ok(handle) = file.try_clone().and_then(same_file::Handle::from_file) else {
+            return "unverified";
+        };
+        if unique.contains(&handle) {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if file.take(LIMIT + 1).read_to_end(&mut bytes).is_err()
+            || bytes.len() as u64 > LIMIT
+            || bytes.is_empty()
+        {
+            return "unverified";
+        }
+        unique.push(handle);
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return "unverified";
+        };
+        let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+        versions.insert(skill_metadata::version_from_frontmatter(&text));
+        hashes.insert(Sha256::digest(text.as_bytes()));
+    }
+    if unique.len() < 2 {
+        "alias"
+    } else if hashes.len() == 1 {
+        "sameEntry"
+    } else if versions.contains(&None) {
+        "differentEntry"
+    } else if versions.len() > 1 {
+        "differentVersion"
+    } else {
+        "sameVersionChanged"
+    }
+}
+
+fn open_entry(path: &Path) -> Option<fs::File> {
     let entry = path.join("SKILL.md");
     if !plain_directory(path) || !regular_file(&entry) {
         return None;
@@ -608,6 +681,11 @@ fn header(path: &Path) -> Option<String> {
     if !opened.is_file() || redirected(&opened) {
         return None;
     }
+    Some(file)
+}
+
+fn header(path: &Path) -> Option<String> {
+    let file = open_entry(path)?;
     let mut bytes = Vec::new();
     file.take(64 * 1024).read_to_end(&mut bytes).ok()?;
     let text = std::str::from_utf8(&bytes)
@@ -640,6 +718,29 @@ mod tests {
             format!("---\r\nname: {name}\r\ndescription: test\r\nmetadata:\r\n  version: 1.2.3\r\n---\r\nprivate body"),
         ).unwrap();
         path
+    }
+
+    #[test]
+    fn comparisons_distinguish_alias_version_and_entry_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = sample(tmp.path(), "demo");
+        let b = sample(&tmp.path().join("other"), "demo");
+        let paths = vec![a.clone(), b.clone()];
+        let entry = b.join("SKILL.md");
+        let write = |body| fs::write(&entry, body).unwrap();
+        assert_eq!(compare_entries(&paths), "sameEntry");
+        write("---\nname: demo\nversion: 1.2.3\n---\nchanged");
+        assert_eq!(compare_entries(&paths), "sameVersionChanged");
+        write("---\nname: demo\nversion: 2.0.0\n---\nchanged");
+        assert_eq!(compare_entries(&paths), "differentVersion");
+        fs::write(&entry, vec![b'x'; 512 * 1024 + 1]).unwrap();
+        assert_eq!(compare_entries(&paths), "unverified");
+        write("no version");
+        assert_eq!(compare_entries(&paths), "differentEntry");
+        fs::remove_file(&entry).unwrap();
+        assert_eq!(compare_entries(&paths), "unverified");
+        fs::hard_link(a.join("SKILL.md"), entry).unwrap();
+        assert_eq!(compare_entries(&paths), "alias");
     }
 
     fn discovery(root: &Path) -> Discovery {
@@ -703,6 +804,26 @@ mod tests {
         finish(&mut rows, HashMap::new(), Some(&b));
         assert_eq!(rows.len(), 1);
         assert!(rows[0].conflict);
+    }
+
+    #[test]
+    fn inventory_compares_same_name_without_binding_or_mutating_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let store = SkillStore::new(home.join("hub.db"));
+        store.ensure_schema().unwrap();
+        let mut config = discovery(home);
+        for tool in ["alpha", "beta"] {
+            let root = home.join(tool);
+            sample(&root, "demo");
+            config.sources.push(Source::tool(root, tool, tool));
+        }
+        let rows = scan_sources(&store, home, config, None).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows
+            .iter()
+            .all(|row| row.conflict && row.comparison == Some("sameEntry")));
+        assert!(store.list_all_skill_target_paths().unwrap().is_empty());
     }
 
     #[test]

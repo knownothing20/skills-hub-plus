@@ -188,6 +188,13 @@ describe('local inventory', () => {
     expect(html).not.toContain('inventory.adopt')
   })
 
+  it('shows same-version entry drift without enabling adoption', () => {
+    const html = renderToStaticMarkup(<LocalSkillRow inventory={inventory}
+      skill={{ ...localBot, conflict: true, comparison: 'sameVersionChanged' }}/>)
+    expect(html).toContain('entryComparison.sameVersionChanged')
+    expect(html).not.toContain('inventory.adopt')
+  })
+
   it('keeps an unidentified account source read only', () => {
     const html = renderToStaticMarkup(<LocalSkillRow inventory={inventory}
       skill={{ ...localBot, kind: 'account', identity: '' }}/>)

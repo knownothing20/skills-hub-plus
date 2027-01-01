@@ -39,6 +39,7 @@ fn fixture() -> Result<(tempfile::TempDir, SkillStore, PathBuf, LocalSkill)> {
         identity: String::new(),
         user_id: String::new(),
         conflict: false,
+        comparison: None,
     };
     Ok((tmp, store, central, row))
 }
