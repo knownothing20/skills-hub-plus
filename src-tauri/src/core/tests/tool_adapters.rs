@@ -639,7 +639,14 @@ fn default_tool_adapters_includes_agents() {
     let agents = adapter_by_key("agents").unwrap();
     assert_eq!(agents.id, ToolId::Agents);
     assert_eq!(agents.relative_skills_dir, ".agents/skills");
-    assert_eq!(agents.relative_detect_dir, ".agents");
+    assert_eq!(agents.relative_detect_dir, ".agents/skills");
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join(".agents/plugins")).unwrap();
+    let detected = super::resolve_detect_path_in_home(&agents, home.path()).unwrap();
+    assert!(!detected.exists());
+    fs::create_dir(home.path().join(".agents/skills")).unwrap();
+    assert!(detected.is_dir());
+    assert_eq!(project_relative_skills_dir(&agents), ".agents/skills");
 }
 
 #[test]
