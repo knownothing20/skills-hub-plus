@@ -45,6 +45,7 @@ rusqlite = { version = "0.31", features = ["bundled"] }
 ruzstd = { version = "=0.8.2", default-features = false, features = ["std"] }
 dirs = "5.0"
 walkdir = "2.5"
+same-file = "1"
 tempfile = "3"
 sha2 = "0.10"
 hex = "0.4"
@@ -63,7 +64,6 @@ notify = { version = "8.2.0", default-features = false, features = ["macos_fseve
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
 
 [target.'cfg(windows)'.dependencies]
-same-file = "1"
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [dev-dependencies]
