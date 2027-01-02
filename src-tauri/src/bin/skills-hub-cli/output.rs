@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use app_lib::core::content_hash::hash_copy_files;
 use app_lib::core::peer_sync::version_labels;
 use app_lib::core::skill_store::{SkillRecord, SkillStore};
 use app_lib::core::stale_copies::scan_dir_latest_mtime;
@@ -179,7 +180,7 @@ pub fn diff_dirs(ctx: &Ctx, skill: &SkillRecord, central: &Path) -> Result<()> {
         path: PathBuf,
         mtime: u64,
         files: usize,
-        fingerprint: String,
+        fingerprint: [u8; 32],
     }
 
     let mut places: Vec<Place> = Vec::new();
@@ -189,7 +190,7 @@ pub fn diff_dirs(ctx: &Ctx, skill: &SkillRecord, central: &Path) -> Result<()> {
         let (mtime, files) = scan_dir_latest_mtime(central);
         places.push(Place {
             label: "母库".to_string(),
-            fingerprint: fingerprint(central),
+            fingerprint: hash_copy_files(central)?,
             path: central.to_path_buf(),
             mtime,
             files,
@@ -208,7 +209,7 @@ pub fn diff_dirs(ctx: &Ctx, skill: &SkillRecord, central: &Path) -> Result<()> {
         };
         places.push(Place {
             label,
-            fingerprint: fingerprint(&p),
+            fingerprint: hash_copy_files(&p)?,
             path: p,
             mtime,
             files,
@@ -230,10 +231,9 @@ pub fn diff_dirs(ctx: &Ctx, skill: &SkillRecord, central: &Path) -> Result<()> {
     println!();
 
     // 按指纹分组
-    let mut groups: std::collections::BTreeMap<&str, Vec<&Place>> =
-        std::collections::BTreeMap::new();
+    let mut groups: BTreeMap<[u8; 32], Vec<&Place>> = BTreeMap::new();
     for p in &places {
-        groups.entry(p.fingerprint.as_str()).or_default().push(p);
+        groups.entry(p.fingerprint).or_default().push(p);
     }
 
     if groups.len() <= 1 {
@@ -261,12 +261,6 @@ pub fn diff_dirs(ctx: &Ctx, skill: &SkillRecord, central: &Path) -> Result<()> {
     println!("  skills-hub-cli adopt {} --from <工具名>", skill.name);
     println!("（多实例工具需再加 --instance，例如 --from doubao_work --instance \"Profile 2\"）");
     Ok(())
-}
-
-/// 目录指纹：文件名 + 内容哈希的汇总。用 `content_hash` 同一套忽略规则，
-/// 保证脚本与 GUI 看到的是同一批文件。
-fn fingerprint(dir: &Path) -> String {
-    app_lib::core::content_hash::hash_dir(dir).unwrap_or_default()
 }
 
 fn format_time(ms: u64) -> String {

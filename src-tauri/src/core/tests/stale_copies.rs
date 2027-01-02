@@ -97,6 +97,25 @@ fn identical_copy_is_not_reported() {
 }
 
 #[test]
+fn empty_folders_do_not_trigger_refresh_but_missing_nested_files_do() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = make_store(tmp.path());
+    let source = tmp.path().join("source");
+    let target = tmp.path().join("copy");
+    for root in [&source, &target] {
+        fs::create_dir(root).unwrap();
+        fs::write(root.join("SKILL.md"), "demo").unwrap();
+    }
+    fs::create_dir_all(source.join("examples/deep")).unwrap();
+    fs::create_dir_all(target.join("empty")).unwrap();
+    seed_skill(&store, "s1", &source);
+    seed_target(&store, "s1", "test", &target, "copy");
+    assert!(scan_stale_copy_targets(&store).unwrap().is_empty());
+    fs::write(source.join("examples/deep/file"), "demo").unwrap();
+    assert_eq!(scan_stale_copy_targets(&store).unwrap().len(), 1);
+}
+
+#[test]
 fn newer_source_reports_behind_and_refreshes() {
     let dir = tempfile::tempdir().unwrap();
     let store = make_store(dir.path());

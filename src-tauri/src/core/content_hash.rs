@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -118,7 +119,61 @@ pub(crate) fn is_entry_ignored(root: &Path, entry: &DirEntry, rules: &[String]) 
     false
 }
 
-/// 整目录的内容指纹。
+/// 目录本身不参与副本比较。先剪掉忽略项，再跳过目录条目，仍遍历其子文件。
+/// 保留遍历错误和非目录的特殊条目，避免将链接或读取失败误判为一致。
+pub(crate) fn copy_entries(
+    path: &Path,
+) -> impl Iterator<Item = Result<DirEntry, walkdir::Error>> + '_ {
+    let rules = load_ignore_patterns(path);
+    WalkDir::new(path)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(move |entry| !is_entry_ignored(path, entry, &rules))
+        .filter(|item| !matches!(item, Ok(entry) if entry.file_type().is_dir()))
+}
+
+/// 输入按相对路径排序。概览复用已缓存的文件摘要，CLI 与启动检查直接读盘。
+pub(crate) fn copy_digest<'a>(
+    special: &BTreeSet<String>,
+    files: impl Iterator<Item = (&'a String, &'a [u8; 32])>,
+) -> [u8; 32] {
+    let mut all = Sha256::new();
+    for path in special {
+        all.update(b"S");
+        all.update(path.as_bytes());
+        all.update([0]);
+    }
+    for (name, hash) in files {
+        all.update(b"F");
+        all.update(name.as_bytes());
+        all.update([0]);
+        all.update(hash);
+    }
+    all.finalize().into()
+}
+
+pub fn hash_copy_files(path: &Path) -> Result<[u8; 32]> {
+    let mut special = BTreeSet::new();
+    let mut files = BTreeMap::<String, [u8; 32]>::new();
+    for entry in copy_entries(path) {
+        let entry = entry?;
+        let rel = entry
+            .path()
+            .strip_prefix(path)?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if entry.file_type().is_file() {
+            let mut hash = Sha256::new();
+            std::io::copy(&mut std::fs::File::open(entry.path())?, &mut hash)?;
+            files.insert(rel, hash.finalize().into());
+        } else {
+            special.insert(rel);
+        }
+    }
+    Ok(copy_digest(&special, files.iter()))
+}
+
+/// 整目录的内容指纹。保留目录条目，兼容已有的锁文件、备份和写入前校验。
 ///
 /// **必须排序后再喂给 hasher。** `WalkDir` 默认按底层 `readdir` 顺序返回条目，
 /// 而那个顺序只保证「同一次枚举内稳定」，不保证跨目录、跨文件系统、跨机器一致：

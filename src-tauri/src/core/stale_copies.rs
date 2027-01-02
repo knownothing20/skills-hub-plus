@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::content_hash::{hash_dir, is_entry_ignored, load_ignore_patterns};
+use super::content_hash::{hash_copy_files, hash_dir, is_entry_ignored, load_ignore_patterns};
 use super::skill_store::{SkillRecord, SkillStore, SkillTargetRecord};
 use super::sync_engine;
 
@@ -122,12 +122,10 @@ fn classify_copy_target(source: &Path, target: &Path) -> Option<StaleVerdict> {
     }
     // 内容为王：只要内容一致，mtime 谁新谁旧都不算问题。
     // 拷贝文件、还原备份、编辑器保存都会刷新 mtime，按时间判断会大量误报。
-    let hashes = (hash_dir(source).ok(), hash_dir(target).ok());
-    match hashes {
-        (Some(a), Some(b)) if a == b => return None,
-        (None, None) => return None,
-        (None, _) | (_, None) => return Some(StaleVerdict::Conflict),
-        _ => {}
+    match (hash_copy_files(source), hash_copy_files(target)) {
+        (Ok(a), Ok(b)) if a == b => return None,
+        (Ok(_), Ok(_)) => {}
+        _ => return Some(StaleVerdict::Conflict),
     }
 
     let (source_mtime, _) = scan_dir_latest_mtime(source);

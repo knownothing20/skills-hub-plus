@@ -1,7 +1,7 @@
 //! Disposable, display-only index. Nothing in the write or conflict-resolution
 //! paths can read this cache. Each GUI refresh uses one set of directory facts.
 use super::{
-    content_hash::{is_entry_ignored, load_ignore_patterns},
+    content_hash::{copy_digest, copy_entries},
     index_file,
     library_health::{self, LibraryHealthReport},
     mirror_check::{StaleMirror, MTIME_TOLERANCE_MS},
@@ -72,12 +72,8 @@ struct Root {
 impl Root {
     fn scan(path: &Path, old: Option<&FileMap>, budget: &mut Budget) -> Result<Self> {
         let mut files = BTreeMap::new();
-        let mut dirs = BTreeSet::new();
-        let rules = load_ignore_patterns(path);
-        for entry in walkdir::WalkDir::new(path)
-            .into_iter()
-            .filter_entry(|entry| !is_entry_ignored(path, entry, &rules))
-        {
+        let mut special = BTreeSet::new();
+        for entry in copy_entries(path) {
             let entry = entry?;
             let rel = entry
                 .path()
@@ -85,7 +81,7 @@ impl Root {
                 .to_string_lossy()
                 .replace('\\', "/");
             if !entry.file_type().is_file() {
-                dirs.insert(rel);
+                special.insert(rel);
                 continue;
             }
             let meta = entry.metadata()?;
@@ -125,12 +121,10 @@ impl Root {
         }
         // Preserve the distinct membership rules of copy checks and peer labels.
         // A display digest never gets compared to a stored sync fingerprint.
-        let mut all = Sha256::new();
-        for dir in dirs {
-            all.update(b"D");
-            all.update(dir.as_bytes());
-            all.update([0]);
-        }
+        let all = copy_digest(
+            &special,
+            files.iter().map(|(name, file)| (name, &file.hash)),
+        );
         let mut peer = Sha256::new();
         let mut newest = 0;
         let mut peer_time = 0;
@@ -142,10 +136,6 @@ impl Root {
                 .unwrap_or_default()
                 .as_millis() as u64;
             newest = newest.max(ms);
-            all.update(b"F");
-            all.update(name.as_bytes());
-            all.update([0]);
-            all.update(file.hash);
             if !peer_sync::is_ignored_rel(name) {
                 peer.update(name.as_bytes());
                 peer.update([0]);
@@ -161,7 +151,7 @@ impl Root {
         };
         Ok(Self {
             files,
-            all: all.finalize().into(),
+            all,
             version: (version, peer_time),
             newest,
             checked: Instant::now(),
@@ -460,6 +450,11 @@ mod tests {
                 })
                 .unwrap();
         }
+        // A file-only installation can omit nested empty folders. An ignored
+        // child must not make its otherwise empty parent count as a change.
+        fs::create_dir_all(source.join("examples/empty")).unwrap();
+        fs::create_dir_all(copy.join("other/local")).unwrap();
+        fs::write(copy.join("other/local/state"), "private").unwrap();
         let cache = OverviewCache::default();
         let first = cache.report(&store, tmp.path(), false, false).unwrap();
         assert_eq!((first.files_read, first.bytes_read), (3, 12));
@@ -471,6 +466,10 @@ mod tests {
         };
         let restored = reopen();
         assert_eq!((restored.files_read, restored.bytes_read), (0, 0));
+        assert!(restored.copies.is_empty());
+        assert!(stale_copies::scan_stale_copy_targets(&store)
+            .unwrap()
+            .is_empty());
         fs::write(tmp.path().join("overview-v1.cache"), "corrupt").unwrap();
         assert_eq!(reopen().files_read, 3);
         assert_eq!(reopen().files_read, 0);

@@ -1,6 +1,34 @@
 use std::fs;
 
-use crate::core::content_hash::hash_dir;
+use crate::core::content_hash::{hash_copy_files, hash_dir};
+
+#[test]
+fn copy_digest_ignores_empty_directories_but_preserves_file_boundaries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    let target = tmp.path().join("target");
+    for root in [&source, &target] {
+        fs::create_dir(root).unwrap();
+        fs::write(root.join("SKILL.md"), "same").unwrap();
+    }
+    fs::create_dir_all(source.join("examples/nested")).unwrap();
+    fs::create_dir_all(target.join("extra/node_modules")).unwrap();
+    fs::write(target.join("extra/node_modules/state"), "ignored").unwrap();
+    let digest = hash_copy_files(&source).unwrap();
+    assert_eq!(digest, hash_copy_files(&target).unwrap());
+    assert_ne!(hash_dir(&source).unwrap(), hash_dir(&target).unwrap());
+    assert!(hash_copy_files(&tmp.path().join("missing")).is_err());
+
+    fs::write(source.join("examples/nested/empty"), b"").unwrap();
+    assert_ne!(digest, hash_copy_files(&source).unwrap());
+    fs::remove_file(source.join("examples/nested/empty")).unwrap();
+    fs::write(source.join("a"), "bc").unwrap();
+    fs::write(target.join("ab"), "c").unwrap();
+    assert_ne!(
+        hash_copy_files(&source).unwrap(),
+        hash_copy_files(&target).unwrap()
+    );
+}
 
 #[test]
 fn hash_changes_with_content_and_ignores_git_dir() {
